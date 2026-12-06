@@ -804,6 +804,7 @@ $("loginForm").addEventListener("submit", async e => {
   try {
     await api("login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("username").value, password: $("pw").value }) });
     $("pw").value = "";
+    ui.tag = null;  // whoever logged in now, fetch their user again (a 401 can bring us here without Log out)
     await refresh();
   } catch (err) {
     msg.textContent = err.message;

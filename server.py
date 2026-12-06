@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """torrdo: a tiny qBittorrent front end that also serves finished downloads. Standard library only."""
+import email.message
 import hashlib
 import hmac
 import http.cookiejar
@@ -60,6 +61,7 @@ def load_users():
 def save_users(data):
     tmp = USERS_FILE + ".tmp"
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        os.fchmod(f.fileno(), 0o600)  # a leftover .tmp keeps its old mode otherwise
         json.dump(data, f, indent=1)
     os.replace(tmp, USERS_FILE)
 
@@ -94,7 +96,7 @@ def sign(user, expiry, data):
 
 
 def session_user(cookie_header):
-    m = re.search(r"(?:^|;)\s*torrdo=([a-z0-9_-]{1,32})\.(\d+)\.([0-9a-f]{64})", cookie_header or "")
+    m = re.search(r"(?:^|;)\s*torrdo=([a-z0-9_-]{1,32})\.(\d{1,12})\.([0-9a-f]{64})", cookie_header or "")
     if not m or int(m[2]) <= time.time():
         return None
     data = load_users()
@@ -125,15 +127,17 @@ TAGS_PART = re.compile(rb"""(?im)^[ \t]*content-disposition[ \t]*:[^\r\n]*?(?<![
 
 def tag_multipart(body, ctype, tag):
     """Add a qBittorrent `tags` field to a multipart/form-data body, refusing one the client set itself."""
-    m = re.search(r'boundary="?([^";]+)"?', ctype)
-    if not m:
+    msg = email.message.Message()
+    msg["Content-Type"] = ctype
+    b = msg.get_param("boundary")  # proper header parsing: not fooled by e.g. notboundary=
+    if msg.get_content_type() != "multipart/form-data" or not isinstance(b, str) or not b:
         return None
-    boundary = b"--" + m[1].encode()
-    end = body.rfind(boundary + b"--")
-    if end < 0 or TAGS_PART.search(body):
+    boundary = b"--" + b.encode()
+    # Browsers send no preamble; requiring the first delimiter up front lets the server's part go first, so it can't
+    # land in a preamble or epilogue that qBittorrent ignores.
+    if not body.startswith(boundary + b"\r\n") or TAGS_PART.search(body):
         return None
-    part = boundary + b'\r\nContent-Disposition: form-data; name="tags"\r\n\r\n' + tag.encode() + b"\r\n"
-    return body[:end] + part + body[end:]
+    return boundary + b'\r\nContent-Disposition: form-data; name="tags"\r\n\r\n' + tag.encode() + b"\r\n" + body
 
 
 # --- qBittorrent Web API client (the SID cookie lives in the jar) ---

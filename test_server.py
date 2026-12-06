@@ -103,6 +103,7 @@ class T(unittest.TestCase):
         self.assertEqual(req("GET", "/api/torrents")[0].status, 401)
         self.assertEqual(req("GET", "/dl/" + FILE)[0].status, 401)
         forged = {"Cookie": "torrdo=alice.9999999999." + "0" * 64}
+        self.assertEqual(req("GET", "/api/me", headers={"Cookie": "torrdo=alice." + "9" * 5000 + "." + "0" * 64})[0].status, 401)
         self.assertEqual(req("GET", "/api/torrents", headers=forged)[0].status, 401)
 
     def test_wrong_password_and_missing_header(self):
@@ -150,7 +151,7 @@ class T(unittest.TestCase):
     def test_list_has_kind_and_downloaded(self):
         body = json.loads(req("GET", "/api/torrents", headers=self.cookie)[1])
         self.assertEqual([(t["kind"], t["downloaded"]) for t in body], [("file", 10), ("folder", 6), ("file", 1)])
-        self.assertEqual(body[0]["tags"], "x, torrdo-ab12")  # the UI's per-device tab filters on this
+        self.assertEqual(body[0]["tags"], "x, torrdo-ab12")  # the UI's Mine tab filters on this
 
     def test_files_and_single_file_download(self):
         body = json.loads(req("GET", "/api/files/" + FOLDER, headers=self.cookie)[1])
@@ -209,8 +210,13 @@ class T(unittest.TestCase):
         body = b'--X\r\nContent-Disposition: form-data; name="urls"\r\n\r\nmagnet:?xt=urn:btih:abc\r\n--X--\r\n'
         self.assertEqual(req("POST", "/api/add", body, hdr)[0].status, 200)
         sent = posted[-1][2]
-        self.assertIn(b'name="tags"\r\n\r\ntorrdo-alice\r\n--X--', sent)
-        self.assertTrue(sent.startswith(body[:-len(b"--X--\r\n")]))
+        self.assertTrue(sent.startswith(b'--X\r\nContent-Disposition: form-data; name="tags"\r\n\r\ntorrdo-alice\r\n--X\r\n'))
+        self.assertTrue(sent.endswith(body))
+        ct = hdr["Content-Type"]
+        self.assertIsNone(server.tag_multipart(body, "multipart/form-data; notboundary=Y; boundary=Z", "t"))
+        self.assertIsNotNone(server.tag_multipart(body, 'multipart/form-data; boundary="X"', "t"))
+        self.assertIsNone(server.tag_multipart(b"preamble\r\n" + body, ct, "t"))  # no room for a hidden part
+        self.assertIsNone(server.tag_multipart(body, "text/plain; boundary=X", "t"))
         spoof = body.replace(b"--X--", b'--X\r\nContent-Disposition: form-data; name="tags"\r\n\r\ntorrdo-bob\r\n--X--')
         self.assertEqual(req("POST", "/api/add", spoof, hdr)[0].status, 400)
         for header in [b'form-data; filename="x"; name="tags"', b"form-data; name='tags'", b'form-data; name = "tags"',
