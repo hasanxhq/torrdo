@@ -288,6 +288,7 @@ class T(unittest.TestCase):
         self.assertEqual(post("/api/users/password", {"username": "frank", "password": "new frank pass"}), 200)
         self.assertEqual(req("GET", "/api/me", headers=f)[0].status, 401)  # old session ended
         self.assertEqual(post("/api/users/password", {"username": "nobody", "password": "whatever1"}), 404)
+        self.assertNotIn("nobody", server.load_users()["users"])
         self.assertEqual(post("/api/users/delete", {"username": "alice"}), 400)  # not yourself
         self.assertEqual(post("/api/users/delete", {"username": "frank"}), 200)
         self.assertEqual(post("/api/users/delete", {"username": "frank"}), 404)
@@ -296,7 +297,7 @@ class T(unittest.TestCase):
         server.delete_user("hank")
 
     def test_first_run_setup(self):
-        old = server.USERS_FILE
+        old = server.USERS_FILE, server.setup_code
         server.USERS_FILE, server.setup_code = os.path.join(tempfile.mkdtemp(), "users.json"), None
         try:
             h = {"X-Torrdo": "1"}
@@ -306,6 +307,7 @@ class T(unittest.TestCase):
                 {"code": c, "username": u, "password": pw}), h)
             self.assertEqual(setup("wrong")[0].status, 401)
             self.assertEqual(setup(None)[0].status, 401)
+            self.assertEqual(setup("ünïcode")[0].status, 401)  # not a crash
             self.assertEqual(setup(code, pw="short")[0].status, 400)
             self.assertEqual(setup(code, u="bad name")[0].status, 400)
             self.assertEqual(req("POST", "/setup", json.dumps({"code": code, "username": "root",
@@ -318,7 +320,16 @@ class T(unittest.TestCase):
             self.assertEqual(setup(code, u="evil")[0].status, 409)  # a used code can't make a second admin
             self.assertEqual(list(server.load_users()["users"]), ["root"])
         finally:
-            server.USERS_FILE = old
+            server.USERS_FILE, server.setup_code = old
+
+    def test_concurrent_user_writes_lose_nothing(self):
+        names = ["t%d" % i for i in range(8)]
+        ts = [threading.Thread(target=server.set_password, args=(n, "password %s" % n)) for n in names]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertTrue(set(names) <= set(server.load_users()["users"]))
+        for n in names:
+            server.delete_user(n)
 
     def test_users_file_stores_only_salted_hashes(self):
         with open(server.USERS_FILE) as f:

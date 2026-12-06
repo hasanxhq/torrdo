@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """torrdo: a tiny qBittorrent front end that also serves finished downloads. Standard library only."""
+import contextlib
 import email.parser
 import email.policy
+import fcntl
 import hashlib
 import hmac
 import http.cookiejar
@@ -12,6 +14,7 @@ import re
 import secrets
 import ssl
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -64,11 +67,14 @@ def load_users():
 
 
 def save_users(data):
-    tmp = USERS_FILE + ".tmp"
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        os.fchmod(f.fileno(), 0o600)  # a leftover .tmp keeps its old mode otherwise
-        json.dump(data, f, indent=1)
-    os.replace(tmp, USERS_FILE)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(USERS_FILE)), prefix=".users-")  # created 0600
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp, USERS_FILE)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def hash_password(password, salt):
@@ -76,32 +82,43 @@ def hash_password(password, salt):
 
 
 login_lock = threading.Lock()  # serialises password and setup-code guesses
-users_lock = threading.Lock()  # read-modify-write of users.json from request threads
+users_lock = threading.Lock()
 
 
-def set_password(user, password, admin=None):
-    """Create or update a user. admin=None keeps the user's current role (regular for a new user)."""
+@contextlib.contextmanager
+def editing_users():
+    """Read-modify-write users.json, one writer at a time across threads and processes (server and CLI)."""
+    with users_lock, open(USERS_FILE + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = load_users()
+        yield data
+        save_users(data)
+
+
+def set_password(user, password, admin=None, exists=None):
+    """Create or update a user. admin=None keeps the user's current role (regular for a new user).
+    exists=True/False refuses unless the user already exists (KeyError) / doesn't yet (ValueError)."""
     if not USER_RE.fullmatch(user):
         raise ValueError("Usernames are 1-32 characters of a-z, 0-9, _ and -")
     if len(password) < 8:
         raise ValueError("Passwords need at least 8 characters")
     salt = secrets.token_hex(16)
     h = hash_password(password, salt)
-    with users_lock:
-        data = load_users()
+    with editing_users() as data:
+        if exists is True and user not in data["users"]:
+            raise KeyError(user)
+        if exists is False and user in data["users"]:
+            raise ValueError("%s already exists" % user)
         data["secret"] = data.get("secret") or secrets.token_hex(32)
         old = data["users"].get(user, {})
         data["users"][user] = {"salt": salt, "hash": h, "admin": bool(old.get("admin") if admin is None else admin)}
-        save_users(data)
 
 
 def set_admin(user, admin):
-    with users_lock:
-        data = load_users()
+    with editing_users() as data:
         if user not in data["users"]:
             raise ValueError("no such user: " + user)
-        data["users"][user]["admin"] = admin
-        save_users(data)
+        data["users"][user]["admin"] = bool(admin)
 
 
 def is_admin(user):
@@ -109,11 +126,9 @@ def is_admin(user):
 
 
 def delete_user(user):
-    with users_lock:
-        data = load_users()
+    with editing_users() as data:
         if data["users"].pop(user, None) is None:
             raise ValueError("no such user: " + user)
-        save_users(data)
 
 
 # --- first run: while there are no users, the setup page creates the admin, guarded by a code printed to the log ---
@@ -123,9 +138,9 @@ setup_code = None
 def setup_needed():
     """True while no users exist; makes sure a setup code exists and has been printed."""
     global setup_code
-    if load_users()["users"]:
-        return False
     with users_lock:
+        if load_users()["users"]:
+            return False
         if setup_code is None:
             setup_code = secrets.token_hex(4)
             print("torrdo setup code: %s  (enter it on the setup page to create the admin account)" % setup_code,
@@ -139,7 +154,7 @@ def run_setup(code, user, password):
     with login_lock:  # same 1 s penalty as logins for wrong codes
         if not setup_needed():
             return 409, "Already set up"
-        if not isinstance(code, str) or not hmac.compare_digest(code.strip().lower(), setup_code):
+        if not isinstance(code, str) or not hmac.compare_digest(code.strip().lower().encode(), setup_code.encode()):
             time.sleep(1)
             return 401, "Wrong setup code"
         try:
@@ -411,25 +426,22 @@ class Handler(BaseHTTPRequestHandler):
     def manage_users(self, me, path, req, name, password):
         if not is_admin(me):
             return self.reply(403, {"error": "Admins only"})
-        exists = name in load_users()["users"]
         try:
             if path == "/api/users":
-                if not USER_RE.fullmatch(name):
-                    raise ValueError("Usernames are 1-32 characters of a-z, 0-9, _ and -")
-                if exists:
-                    raise ValueError("%s already exists" % name)
-                set_password(name, password, admin=req.get("admin") is True)
-            elif path in ("/api/users/password", "/api/users/delete"):
-                if not exists:
-                    return self.reply(404, {"error": "No such user"})
-                if path == "/api/users/password":
-                    set_password(name, password)
-                elif name == me:
+                set_password(name, password, admin=req.get("admin") is True, exists=False)
+            elif path == "/api/users/password":
+                set_password(name, password, exists=True)
+            elif path == "/api/users/delete":
+                if name == me:
                     raise ValueError("You can't delete yourself")
-                else:
+                try:
                     delete_user(name)
+                except ValueError:
+                    raise KeyError(name)
             else:
                 return self.reply(404, {"error": "not found"})
+        except KeyError:
+            return self.reply(404, {"error": "No such user"})
         except ValueError as e:
             return self.reply(400, {"error": str(e)})
         self.reply(200, {"ok": True})
