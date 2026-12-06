@@ -3,4 +3,5 @@
 *.p12
 __pycache__/
 users.json
-users.json.tmp
+users.json.lock
+.users-*
