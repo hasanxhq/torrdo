@@ -16,11 +16,20 @@ open(os.path.join(DATA, "Show", "a.txt"), "wb").write(b"aaa")
 open(os.path.join(DATA, "Show", "Season 1", "b.txt"), "wb").write(b"bbb")
 FILE, FOLDER, PARTIAL = "a" * 40, "b" * 40, "c" * 40
 TORRENTS = [
-    {"hash": FILE, "name": "movie.mkv", "progress": 1, "content_path": os.path.join(DATA, "movie.mkv")},
-    {"hash": FOLDER, "name": "Show", "progress": 1, "content_path": os.path.join(DATA, "Show")},
-    {"hash": PARTIAL, "name": "Half", "progress": 0.5, "content_path": os.path.join(DATA, "Half")},
+    {"hash": FILE, "name": "movie.mkv", "progress": 1, "completed": 10, "save_path": DATA,
+     "content_path": os.path.join(DATA, "movie.mkv")},
+    {"hash": FOLDER, "name": "Show", "progress": 1, "completed": 6, "save_path": DATA,
+     "content_path": os.path.join(DATA, "Show")},
+    {"hash": PARTIAL, "name": "Half", "progress": 0.5, "completed": 1, "save_path": DATA,
+     "content_path": os.path.join(DATA, "Half")},
 ]
-added = []
+FILES = {FOLDER: [
+    {"index": 0, "name": "Show/a.txt", "size": 3, "progress": 1},
+    {"index": 1, "name": "Show/Season 1/b.txt", "size": 3, "progress": 1},
+    {"index": 2, "name": "Show/part.bin", "size": 10, "progress": 0.5},
+    {"index": 3, "name": "../../../../etc/passwd", "size": 1, "progress": 1},  # hostile metadata
+]}
+posted = []
 
 
 class FakeQbit(BaseHTTPRequestHandler):
@@ -41,6 +50,9 @@ class FakeQbit(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.logged_in():
             return self.send(403, b"Forbidden")
+        if "/torrents/files" in self.path:
+            h = self.path.partition("hash=")[2]
+            return self.send(200, json.dumps(FILES[h]).encode()) if h in FILES else self.send(404, b"Not Found")
         hashes = self.path.partition("hashes=")[2]
         self.send(200, json.dumps([t for t in TORRENTS if not hashes or t["hash"] == hashes]).encode())
 
@@ -50,7 +62,9 @@ class FakeQbit(BaseHTTPRequestHandler):
             return self.send(200, b"Ok." if b"password=qpass" in body else b"Fails.")
         if not self.logged_in():
             return self.send(403, b"Forbidden")
-        added.append((self.headers["Content-Type"], body))
+        posted.append((self.path.rpartition("/api/v2/")[2], self.headers["Content-Type"], body))
+        if self.path.endswith(("/torrents/stop", "/torrents/start")):
+            return self.send(404, b"Not Found")  # behave like qBittorrent 4.x
         self.send(200, b"Ok.")
 
 
@@ -124,7 +138,42 @@ class T(unittest.TestCase):
         body = b'--X\r\nContent-Disposition: form-data; name="urls"\r\n\r\nmagnet:?xt=urn:btih:abc\r\n--X--\r\n'
         hdr = {**self.cookie, "X-Torrdo": "1", "Content-Type": "multipart/form-data; boundary=X"}
         self.assertEqual(req("POST", "/api/add", body, hdr)[0].status, 200)
-        self.assertEqual(added[-1], ("multipart/form-data; boundary=X", body))
+        self.assertEqual(posted[-1], ("torrents/add", "multipart/form-data; boundary=X", body))
+
+    def test_list_has_kind_and_downloaded(self):
+        body = json.loads(req("GET", "/api/torrents", headers=self.cookie)[1])
+        self.assertEqual([(t["kind"], t["downloaded"]) for t in body], [("file", 10), ("folder", 6), ("file", 1)])
+
+    def test_files_and_single_file_download(self):
+        body = json.loads(req("GET", "/api/files/" + FOLDER, headers=self.cookie)[1])
+        self.assertEqual([f["name"] for f in body][:2], ["Show/a.txt", "Show/Season 1/b.txt"])
+        self.assertEqual(json.loads(req("GET", "/api/files/" + "d" * 40, headers=self.cookie)[1]), [])
+        r, data = req("GET", "/dl/%s/1" % FOLDER, headers={**self.cookie, "Range": "bytes=1-"})
+        self.assertEqual((r.status, data), (206, b"bb"))
+        self.assertEqual(req("GET", "/dl/%s/2" % FOLDER, headers=self.cookie)[0].status, 409)
+        self.assertEqual(req("GET", "/dl/%s/3" % FOLDER, headers=self.cookie)[0].status, 404)  # escapes save_path
+        self.assertEqual(req("GET", "/dl/%s/9" % FOLDER, headers=self.cookie)[0].status, 404)
+        self.assertEqual(req("GET", "/dl/%s/0" % FOLDER)[0].status, 401)
+
+    def test_pause_resume_delete(self):
+        hdr = {**self.cookie, "X-Torrdo": "1"}
+        for path, want in [("pause", "torrents/pause"), ("resume", "torrents/resume")]:
+            self.assertEqual(req("POST", "/api/" + path, json.dumps({"hash": FILE}), hdr)[0].status, 200)
+            self.assertEqual(posted[-1][0], want)  # fell back after stop/start returned 404
+            self.assertEqual(posted[-1][2], ("hashes=" + FILE).encode())
+        self.assertEqual(req("POST", "/api/delete", json.dumps({"hash": FILE, "deleteFiles": True}), hdr)[0].status, 200)
+        self.assertEqual((posted[-1][0], posted[-1][2]), ("torrents/delete", ("hashes=%s&deleteFiles=true" % FILE).encode()))
+        req("POST", "/api/delete", json.dumps({"hash": FILE, "deleteFiles": "yes"}), hdr)
+        self.assertTrue(posted[-1][2].endswith(b"deleteFiles=false"))  # only a real true deletes files
+        for bad in ['{"hash": "../x"}', '[]', 'nope', '{"hash": 5}']:
+            self.assertEqual(req("POST", "/api/pause", bad, hdr)[0].status, 400)
+        self.assertEqual(req("POST", "/api/delete", json.dumps({"hash": FILE}), {"X-Torrdo": "1"})[0].status, 401)
+        self.assertEqual(req("POST", "/api/delete", json.dumps({"hash": FILE}), self.cookie)[0].status, 403)
+
+    def test_logout_clears_cookie(self):
+        r, _ = req("POST", "/logout", "", {"X-Torrdo": "1"})
+        self.assertEqual(r.status, 200)
+        self.assertTrue(r.getheader("Set-Cookie").startswith("torrdo=; Max-Age=0"))
 
 
 if __name__ == "__main__":
