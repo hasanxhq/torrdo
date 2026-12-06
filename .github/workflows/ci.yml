@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev, "release/**", "hotfix/**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # Official images, since setup-python has no old versions for the newest runners.
+    container: python:${{ matrix.python }}-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3"]  # oldest the seedbox may have, and latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python test_server.py
+
+  main-pr-source:
+    # main only takes release/* and hotfix/* branches.
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          case "$HEAD_REF" in
+            release/*|hotfix/*) echo "ok: $HEAD_REF" ;;
+            *) echo "PRs into main must come from release/* or hotfix/*, not $HEAD_REF"; exit 1 ;;
+          esac
