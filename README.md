@@ -9,10 +9,15 @@ next to qBittorrent and talks to it over localhost.
 ## How it works
 
 - **Login:** one password (`TORRDO_PASSWORD`), checked on the server. A login lasts 30 days, in an HttpOnly cookie.
-  Wrong guesses are slowed to one per second. Changing the password logs everyone out.
+  Wrong guesses are slowed to one per second. Changing the password logs everyone out. **Log out** expires the cookie
+  on that device only; an already-copied cookie stays valid until it expires or you change the password.
 - **Add:** magnet links, `.torrent` URLs, or `.torrent` files picked from the Files app.
 - **Download:** a single file is sent straight from disk and can resume. A folder is zipped on the fly without
   compression, so there's no wait and no temp file, but iOS shows no progress bar for it and can't resume it.
+  **Files** lists a finished folder's contents so each file can be saved on its own, with resume.
+- **Manage:** pause or resume a torrent, or remove it, either keeping its files on the seedbox or deleting them.
+  Works with qBittorrent 4.x and 5.x.
+- **Look:** cream and beige in light mode, true black in dark mode, following the iPhone's setting.
 - qBittorrent's credentials stay on the seedbox and never reach the phone.
 
 ## Set up on Ultra.cc

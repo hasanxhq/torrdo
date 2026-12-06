@@ -7,3 +7,6 @@
 - Downloads of finished torrents: single files directly (resumable), folders as a streamed uncompressed zip.
 - Single-password login with a 30-day signed cookie, throttled to one guess per second.
 - Ultra.cc deployment guide in the README.
+- Pause, resume and remove torrents (optionally deleting their files), and log out.
+- Per-file downloads for finished folder torrents.
+- Redesigned app: cream and beige light theme, true-black dark theme, blue accents, All / Active / Done tabs.
