@@ -1,10 +1,11 @@
 # torrdo
 
-A small web app (PWA) you save to your iPhone's home screen. With it you can add torrents to qBittorrent on your seedbox
-and download finished ones to the phone: single files as they are, folders as a `.zip`.
+A small web app (PWA) you save to your iPhone's home screen. With it you can add torrents to qBittorrent and download
+finished ones to the phone: single files as they are, folders as a `.zip`.
 
-It's one Python file using only the standard library (Python 3.8+), with nothing to install. It runs on the seedbox
-next to qBittorrent and talks to it over localhost.
+It's one Python file using only the standard library (Python 3.8+), with nothing to install. It runs on the same
+machine as qBittorrent (a seedbox, home server, NAS or VPS), talks to qBittorrent's Web UI over localhost, and sends
+finished files straight from qBittorrent's download folder.
 
 ## How it works
 
@@ -22,7 +23,79 @@ next to qBittorrent and talks to it over localhost.
 - **Manage:** pause or resume a torrent, or remove it, either keeping its files on the seedbox or deleting them.
   Works with qBittorrent 4.x and 5.x.
 - **Look:** cream and beige in light mode, true black in dark mode, following the iPhone's setting.
-- qBittorrent's credentials stay on the seedbox and never reach the phone.
+- qBittorrent's credentials stay on the server and never reach the phone.
+
+## Requirements
+
+- The same machine as qBittorrent, as a user that can read qBittorrent's download folder. torrdo sends files from
+  the paths qBittorrent reports, so it can't run on a different machine.
+- Python 3.8 or later.
+- qBittorrent 4.x or 5.x with its **Web UI** turned on (Tools → Options → Web UI), and its username and password.
+- HTTPS in front of torrdo: logins use a `Secure` cookie, which Safari only keeps over HTTPS.
+
+## Self-host on your own server
+
+For a Linux machine that runs qBittorrent (on a seedbox like Ultra.cc, see the next section instead).
+
+1. Copy this folder to the server, e.g. `/opt/torrdo`, owned by the user that will run it.
+2. Create `/opt/torrdo/.env`, then `chmod 600 /opt/torrdo/.env`:
+
+   ```
+   QBIT_URL=http://127.0.0.1:8080
+   QBIT_USER=<qbittorrent username>
+   QBIT_PASS=<qbittorrent password>
+   HOST=127.0.0.1
+   PORT=8787
+   ```
+
+   Use qBittorrent's Web UI port in `QBIT_URL`. Keep `HOST=127.0.0.1` behind a reverse proxy.
+3. Put HTTPS in front of it. Pick one:
+   - **A reverse proxy.** With Caddy, which gets the certificate for you:
+
+     ```
+     torrdo.example.com {
+         reverse_proxy 127.0.0.1:8787 {
+             flush_interval -1
+         }
+         request_body {
+             max_size 10MB
+         }
+     }
+     ```
+
+     For nginx, use the `location` block from **A. Ultra's own subdomain** below in your own `server` block. torrdo
+     works under a sub-path (`/torrdo/`) or at the root of a domain.
+   - **torrdo's own HTTPS.** Add `HOST=0.0.0.0`, `TLS_CERT=/path/to/fullchain.pem` and `TLS_KEY=/path/to/privkey.pem`
+     to `.env` (e.g. from Let's Encrypt), and restart torrdo when the certificate renews.
+4. Run it as a service. Create `/etc/systemd/system/torrdo.service`, replacing `<user>`:
+
+   ```ini
+   [Unit]
+   Description=torrdo
+   After=network-online.target
+
+   [Service]
+   User=<user>
+   EnvironmentFile=/opt/torrdo/.env
+   ExecStart=/usr/bin/python3 /opt/torrdo/server.py
+   Restart=on-failure
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   ```bash
+   sudo systemctl daemon-reload && sudo systemctl enable --now torrdo
+   ```
+
+5. Get the one-time **setup code** from the log, open torrdo's address and create the admin account:
+
+   ```bash
+   sudo journalctl -u torrdo | grep "setup code"
+   ```
+
+   Add everyone else from **Users** in the app, or with `python3 /opt/torrdo/server.py adduser <name>` run as the
+   service's user.
 
 ## Set up on Ultra.cc
 
