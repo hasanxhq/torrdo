@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Folder downloads are prepared as a zip on the server first (**Prepare zip**, with progress), then saved with a
+  size and resume. Prepared zips are kept for a day after their last download and removed with their torrent.
+- Admins can see how much disk prepared zips use and clear them.
+
+## 0.1.1 (2026-12-07)
+
+### Fixed
+- Interrupted single-file downloads (for example when Safari is sent to the background) start over instead of
+  resuming. Files are now sent with `ETag` and `Last-Modified`, `If-Range` is honoured, and download links stay valid
+  for about a day instead of 1-2 hours. Folder zips are built on the fly and still can't resume; save a folder's
+  files one by one from **Files** for resumable downloads.
+
 ## 0.1.0 (2026-12-07)
 
 First release: a self-hosted iOS home-screen web app that drives qBittorrent on a seedbox and serves finished

@@ -220,6 +220,28 @@
     min-height: 44px;
     line-height: 28px;
   }
+  button.pill {
+    border: none;
+    font: inherit;
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  button.pill:disabled {
+    opacity: 0.65;
+    cursor: default;
+  }
+  .zip-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .zip-err {
+    margin: 0;
+    color: var(--danger);
+    font-size: 14px;
+  }
   .card-actions {
     display: flex;
     flex-wrap: wrap;
@@ -441,6 +463,11 @@
       <label class="admin-check"><input type="checkbox" id="newUserAdmin"> Admin</label>
       <button type="submit" class="btn-primary">Add</button>
     </form>
+    <section class="add-user-form" aria-label="Prepared zips">
+      <h2>Prepared zips</h2>
+      <p class="text-secondary" id="zipStorage">Checking…</p>
+      <button type="button" class="btn-secondary" id="clearZipsBtn">Clear prepared zips</button>
+    </section>
   </section>
 </main>
 
@@ -478,6 +505,8 @@ const ui = {
   view: "torrents",
   usersConfirming: null,
   usersResetting: null,
+  zipPosting: new Set(),
+  zipState: {},
 };
 
 let usersCache = [];
@@ -509,6 +538,8 @@ function resetSessionState() {
   ui.view = "torrents";
   ui.usersConfirming = null;
   ui.usersResetting = null;
+  ui.zipPosting.clear();
+  ui.zipState = {};
   usersCache = [];
   $("usersList").replaceChildren();
   $("addUserForm").reset();
@@ -798,6 +829,125 @@ async function doAction(path, body, okMsg) {
   }
 }
 
+function zipProgressPct(zip) {
+  const total = Number(zip.total) || 0;
+  if (!total) return 0;
+  return Math.min(100, Math.round((Number(zip.done) || 0) / total * 100));
+}
+
+function applyTorrentsZipToasts(torrents) {
+  for (const t of torrents) {
+    if (t.progress < 1 || t.kind !== "folder" || !t.zip) continue;
+    const prev = ui.zipState[t.hash];
+    if (t.zip.state === "ready" && prev !== undefined && prev !== "ready") {
+      toast("Zip ready: " + t.name);
+    }
+    ui.zipState[t.hash] = t.zip.state;
+  }
+}
+
+async function prepareZip(hash) {
+  if (ui.zipPosting.has(hash)) return;
+  const gen = sessionGen;
+  ui.zipPosting.add(hash);
+  renderList();
+  try {
+    const r = await api("api/zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hash }),
+    });
+    if (gen !== sessionGen) return;
+    const zip = await r.json();
+    if (gen !== sessionGen) return;
+    const t = torrentsCache.find(x => x.hash === hash);
+    if (t) {
+      t.zip = zip;
+      applyTorrentsZipToasts(torrentsCache);
+    }
+    renderList();
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+  } finally {
+    ui.zipPosting.delete(hash);
+    if (gen === sessionGen) renderList();
+  }
+}
+
+function appendFolderZipUI(container, t) {
+  const zip = t.zip && t.zip.state ? t.zip : { state: "none", done: 0, total: 0 };
+  const posting = ui.zipPosting.has(t.hash);
+  const state = zip.state;
+
+  if (state === "ready") {
+    container.className = "zip-row";
+    const pill = document.createElement("a");
+    pill.className = "pill";
+    pill.href = "dl/" + t.hash + "?t=" + encodeURIComponent(t.token);
+    saveLink(pill);
+    pill.textContent = "Save zip";
+    const sz = document.createElement("span");
+    sz.className = "text-secondary";
+    sz.textContent = size(zip.total);
+    container.append(pill, sz);
+    return;
+  }
+
+  if (state === "building") {
+    const pct = zipProgressPct(zip);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pill";
+    btn.textContent = "Preparing zip\u2026 " + pct + "%";
+    btn.disabled = true;
+    btn.setAttribute("aria-label", "Preparing zip, " + pct + " percent");
+    container.append(btn);
+    const prog = document.createElement("div");
+    prog.className = "prog";
+    const fill = document.createElement("span");
+    fill.style.width = pct + "%";
+    prog.append(fill);
+    container.append(prog);
+    return;
+  }
+
+  if (state === "queued") {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pill";
+    btn.textContent = "Waiting\u2026";
+    btn.disabled = true;
+    btn.setAttribute("aria-label", "Waiting to prepare zip");
+    container.append(btn);
+    return;
+  }
+
+  if (state === "failed") {
+    const err = document.createElement("p");
+    err.className = "zip-err";
+    err.textContent = zip.error || "Zip preparation failed";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pill";
+    btn.textContent = "Try again";
+    btn.disabled = posting;
+    btn.setAttribute("aria-label", "Try preparing zip again");
+    btn.addEventListener("click", () => prepareZip(t.hash));
+    container.append(err, btn);
+    return;
+  }
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "pill";
+  btn.textContent = "Prepare zip";
+  btn.disabled = posting;
+  btn.setAttribute("aria-label", "Prepare zip");
+  btn.addEventListener("click", () => prepareZip(t.hash));
+  container.append(btn);
+}
+
 function buildCard(t) {
   const done = t.progress >= 1;
   const card = document.createElement("li");
@@ -840,12 +990,15 @@ function buildCard(t) {
 
   if (done) {
     const saveRow = document.createElement("div");
-    const pill = document.createElement("a");
-    pill.className = "pill";
-    pill.href = "dl/" + t.hash + "?t=" + encodeURIComponent(t.token);
-    saveLink(pill);
-    pill.textContent = t.kind === "folder" ? "Save zip" : "Save file";
-    saveRow.append(pill);
+    if (t.kind === "folder") appendFolderZipUI(saveRow, t);
+    else {
+      const pill = document.createElement("a");
+      pill.className = "pill";
+      pill.href = "dl/" + t.hash + "?t=" + encodeURIComponent(t.token);
+      saveLink(pill);
+      pill.textContent = "Save file";
+      saveRow.append(pill);
+    }
     card.append(saveRow);
   }
 
@@ -1081,9 +1234,42 @@ function renderUsersList() {
   $("usersList").replaceChildren(...usersCache.map(buildUserRow));
 }
 
+// Prepared folder zips take as much disk as the folder; admins can see the total and clear them.
+async function loadZipStorage() {
+  const gen = sessionGen;
+  try {
+    const info = await (await api("api/zips")).json();
+    if (gen !== sessionGen) return;
+    $("zipStorage").textContent = info.count
+      ? info.count + (info.count === 1 ? " zip using " : " zips using ") + size(info.bytes) + " on the server"
+      : info.bytes ? size(info.bytes) + " being prepared" : "None on the server";
+    $("clearZipsBtn").disabled = !info.count;  // builds in progress are never cleared
+  } catch (e) {
+    if (gen !== sessionGen || e.message === "login") return;
+    $("zipStorage").textContent = e.message;
+  }
+}
+
+$("clearZipsBtn").addEventListener("click", async () => {
+  if (!confirm("Delete all prepared zips? Zips being built are kept. Folders can be prepared again.")) return;
+  const gen = sessionGen;
+  $("clearZipsBtn").disabled = true;
+  try {
+    const r = await (await api("api/zips/clear", { method: "POST" })).json();
+    if (gen !== sessionGen) return;
+    toast("Freed " + size(r.freed));
+  } catch (e) {
+    if (gen !== sessionGen || e.message === "login") return;
+    toast(e.message);
+  }
+  await loadZipStorage();
+  refresh();
+});
+
 async function loadUsersPanel() {
   const gen = sessionGen;
   showUsersErr("");
+  loadZipStorage();
   try {
     const r = await api("api/users");
     if (gen !== sessionGen) return;
@@ -1154,6 +1340,7 @@ async function refresh() {
     if (gen !== sessionGen) return;
     showApp(true);
     torrentsCache = await r.json();
+    applyTorrentsZipToasts(torrentsCache);
     if (ui.view === "torrents") renderList();
     else updateStats([...torrentsCache].sort((a, b) => (b.added_on || 0) - (a.added_on || 0)));
   } catch (e) {
