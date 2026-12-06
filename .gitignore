@@ -1,0 +1,7 @@
+.env
+*.pem
+*.p12
+__pycache__/
+users.json
+users.json.lock
+.users-*

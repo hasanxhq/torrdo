@@ -1,0 +1,1329 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="torrdo">
+<meta name="theme-color" content="#F4EEE2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<title>torrdo</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #F4EEE2;
+    --card: #FBF8F1;
+    --border: #E4D9C5;
+    --text: #2B2620;
+    --text-secondary: #7C715F;
+    --accent: #2F64D6;
+    --accent-tint: #DCE6F8;
+    --track: #E8DFCC;
+    --danger: #B3261E;
+    --btn-primary-fg: #fff;
+    --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #000000;
+      --card: #121212;
+      --border: #232323;
+      --text: #F3EFE8;
+      --text-secondary: #8F887C;
+      --accent: #5A8DF0;
+      --accent-tint: #14233F;
+      --track: #262626;
+      --danger: #FF6B60;
+      --btn-primary-fg: #000000;
+    }
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    font: 400 16px/1.45 -apple-system, system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  main, .login-wrap { max-width: 640px; margin: 0 auto; }
+  .title {
+    font: 500 28px/1.2 ui-serif, "New York", Georgia, serif;
+    margin: 0;
+  }
+  .text-secondary { color: var(--text-secondary); font-size: 14px; }
+  .danger { color: var(--danger); }
+  .header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px 12px;
+    margin-bottom: 16px;
+  }
+  .header-left { flex: 1; min-width: 0; }
+  .header-right { display: flex; align-items: center; gap: 10px; }
+  .stats { margin: 4px 0 0; }
+  button, .btn-link {
+    font: inherit;
+    border: none;
+    background: none;
+    color: var(--accent);
+    cursor: pointer;
+    padding: 10px 12px;
+    min-height: 44px;
+    border-radius: 10px;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button:focus-visible, a:focus-visible, input:focus-visible, .seg button:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+  .btn-text { font-size: 15px; font-weight: 400; padding: 8px 4px; min-height: 44px; }
+  .btn-primary {
+    background: var(--accent);
+    color: var(--btn-primary-fg);
+    font-weight: 600;
+    padding: 12px 20px;
+    border-radius: 12px;
+    min-height: 44px;
+  }
+  .btn-secondary {
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    border-radius: 12px;
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .btn-danger-text { color: var(--danger); font-weight: 600; }
+  .add-bar {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 16px;
+    align-items: stretch;
+  }
+  .add-bar input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    font: inherit;
+    font-size: 16px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+  }
+  .add-bar .btn-primary {
+    width: 48px;
+    padding: 0;
+    flex-shrink: 0;
+    font-size: 24px;
+    line-height: 1;
+  }
+  .seg {
+    display: flex;
+    gap: 0;
+    padding: 3px;
+    background: var(--track);
+    border-radius: 12px;
+    margin-bottom: 16px;
+  }
+  .seg button {
+    flex: 1 1 auto;
+    min-height: 44px;
+    padding: 8px 8px;
+    border-radius: 10px;
+    color: var(--text-secondary);
+    font-size: 14px;
+    font-weight: 400;
+  }
+  .seg button[aria-selected="true"] {
+    background: var(--card);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: none;
+  }
+  .cards { display: flex; flex-direction: column; gap: 12px; list-style: none; margin: 0; padding: 0; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card-head {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+  .icon-wrap {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    margin-top: 2px;
+    color: var(--text-secondary);
+  }
+  .icon-wrap.accent { color: var(--accent); }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .spinner { animation: spin 1s linear infinite; }
+  }
+  .name {
+    flex: 1;
+    min-width: 0;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    font-weight: 400;
+  }
+  .prog {
+    height: 5px;
+    background: var(--track);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .prog > span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    border-radius: 3px;
+    width: 0%;
+  }
+  .meta-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 14px;
+    color: var(--text-secondary);
+  }
+  .meta-row > span:last-child { text-align: right; flex-shrink: 0; }
+  .pill {
+    display: inline-block;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 14px;
+    text-decoration: none;
+    min-height: 44px;
+    line-height: 28px;
+  }
+  .card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    align-items: center;
+  }
+  .card-actions button {
+    font-size: 15px;
+    font-weight: 600;
+    padding: 8px 4px;
+  }
+  .files-toggle { font-weight: 600; }
+  .file-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .file-list li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    align-items: center;
+    font-size: 14px;
+  }
+  .file-list .fname {
+    flex: 1;
+    min-width: 0;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    color: var(--text-secondary);
+  }
+  .confirm-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+  }
+  .confirm-box p { margin: 0; font-size: 14px; font-weight: 600; }
+  .confirm-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+  .confirm-btns button { font-size: 14px; }
+  .empty {
+    text-align: center;
+    padding: 32px 16px;
+    color: var(--text-secondary);
+    font-size: 15px;
+  }
+  .login-wrap {
+    min-height: 100dvh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .login-card {
+    width: 100%;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 24px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .login-card input[type="text"],
+  .login-card input[type="password"],
+  .users-panel input[type="text"],
+  .users-panel input[type="password"] {
+    font: inherit;
+    font-size: 16px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+  }
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: max(20px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    max-width: min(90vw, 360px);
+    padding: 12px 18px;
+    border-radius: 12px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 14px;
+    z-index: 100;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .toast { transition: none; }
+  }
+  .toast.show { opacity: 1; }
+  .hidden { display: none !important; }
+  #fileInput { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .users-panel { display: flex; flex-direction: column; gap: 12px; }
+  .user-row-name { font-weight: 600; word-break: break-word; }
+  .user-badges { font-size: 14px; color: var(--text-secondary); font-weight: 400; }
+  .user-admin-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--accent-tint);
+    color: var(--text);  /* accent on the tint is under 4.5:1 at this size */
+    font-size: 12px;
+    font-weight: 600;
+    margin-left: 6px;
+  }
+  .user-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  .user-actions button { font-size: 15px; font-weight: 600; padding: 8px 4px; }
+  .user-reset-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%; }
+  .user-reset-row input[type="password"] {
+    flex: 1;
+    min-width: 140px;
+    font: inherit;
+    font-size: 16px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+  }
+  .add-user-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+  }
+  .add-user-form h2 { margin: 0; font-size: 17px; font-weight: 600; }
+  .add-user-form input[type="text"],
+  .add-user-form input[type="password"] {
+    font: inherit;
+    font-size: 16px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+  }
+  .admin-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 15px; }
+  .admin-check input { width: 20px; height: 20px; }
+</style>
+</head>
+<body>
+
+<div id="setup" class="login-wrap hidden">
+  <form class="login-card" id="setupForm">
+    <h1 class="title">torrdo</h1>
+    <p class="text-secondary">Create the admin account. The setup code is in the server&apos;s log.</p>
+    <input type="text" id="setupCode" placeholder="Setup code" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="Setup code" required>
+    <input type="text" id="setupUser" placeholder="Username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="Username" required>
+    <input type="password" id="setupPw" placeholder="Password" autocomplete="new-password" aria-label="Password" required>
+    <input type="password" id="setupPw2" placeholder="Confirm password" autocomplete="new-password" aria-label="Confirm password" required>
+    <button type="submit" class="btn-primary">Create admin</button>
+    <p class="danger hidden" id="setupMsg" role="alert"></p>
+  </form>
+</div>
+
+<div id="login" class="login-wrap hidden">
+  <form class="login-card" id="loginForm">
+    <h1 class="title">torrdo</h1>
+    <input type="text" id="username" placeholder="Username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="Username" required>
+    <input type="password" id="pw" placeholder="Password" autocomplete="current-password" aria-label="Password" required>
+    <button type="submit" class="btn-primary">Log in</button>
+    <p class="danger hidden" id="loginMsg" role="alert"></p>
+  </form>
+</div>
+
+<main id="app" class="hidden">
+  <header class="header">
+    <div class="header-left">
+      <h1 class="title">torrdo</h1>
+      <p class="stats text-secondary" id="stats">Idle</p>
+    </div>
+    <div class="header-right">
+      <span class="text-secondary" id="whoami"></span>
+      <button type="button" class="btn-text hidden" id="usersBtn">Users</button>
+      <button type="button" class="btn-text" id="logoutBtn">Log out</button>
+    </div>
+  </header>
+
+  <form id="addForm" class="add-bar">
+    <input type="text" id="magnetInput" placeholder="Paste a magnet link" aria-label="Magnet link or URL" autocomplete="off">
+    <button type="submit" class="btn-primary" aria-label="Add">+</button>
+    <button type="button" class="btn-secondary" id="fileBtn" aria-label="Add .torrent file"></button>
+    <input type="file" id="fileInput" multiple>
+  </form>
+
+  <div class="seg" id="tabBar" role="tablist" aria-label="Filter torrents">
+    <button type="button" role="tab" data-tab="mine" aria-selected="true">Mine</button>
+    <button type="button" role="tab" data-tab="all" aria-selected="false">All</button>
+    <button type="button" role="tab" data-tab="active" aria-selected="false">Active</button>
+    <button type="button" role="tab" data-tab="done" aria-selected="false">Done</button>
+  </div>
+
+  <p class="empty hidden" id="emptyState"></p>
+  <ul class="cards" id="list"></ul>
+
+  <section id="usersPanel" class="users-panel hidden" aria-label="User management">
+    <button type="button" class="btn-text" id="usersBackBtn">Back</button>
+    <p class="danger hidden" id="usersErr" role="alert"></p>
+    <ul class="cards" id="usersList"></ul>
+    <form id="addUserForm" class="add-user-form">
+      <h2>Add user</h2>
+      <input type="text" id="newUserName" placeholder="Username" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="New username" required>
+      <input type="password" id="newUserPw" placeholder="Password" autocomplete="new-password" aria-label="New password" required>
+      <label class="admin-check"><input type="checkbox" id="newUserAdmin"> Admin</label>
+      <button type="submit" class="btn-primary">Add</button>
+    </form>
+  </section>
+</main>
+
+<div class="toast" id="toast" aria-live="polite"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+// From the home screen, iOS opens downloads in a full-screen viewer with no way back, and target=_blank makes them
+// fail ("Load failed"). So there, hand the link to the real Safari app (x-safari-https://, iOS 17+), which asks
+// to download and keeps going in its Downloads list. The link's signed token logs it in without our cookie.
+function saveLink(a) {
+  a.setAttribute("download", "");
+  if (navigator.standalone && location.protocol === "https:") {
+    a.href = "x-safari-" + new URL(a.getAttribute("href"), location.href).href;
+    a.removeAttribute("download");
+  }
+}
+const PAUSED = new Set(["pausedDL", "pausedUP", "stoppedDL", "stoppedUP"]);
+const ERRORS = new Set(["error", "missingFiles"]);
+const TAB_KEY = "torrdo-tab";
+const TABS = ["mine", "all", "active", "done"];
+const storedTab = localStorage.getItem(TAB_KEY);
+// The server tags every torrent a user adds with that user's tag (from api/me); "Mine" filters on it.
+const isMine = t => !!ui.tag && (t.tags || "").split(",").some(tag => tag.trim() === ui.tag);
+
+const ui = {
+  tab: TABS.includes(storedTab) ? storedTab : "mine",
+  expanded: new Set(),
+  confirming: null,
+  files: {},
+  filesLoading: new Set(),
+  tag: null,
+  admin: false,
+  me: null,
+  view: "torrents",
+  usersConfirming: null,
+  usersResetting: null,
+};
+
+let usersCache = [];
+
+let torrentsCache = [];
+let toastTimer;
+let sessionGen = 0;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { "X-Torrdo": "1", ...opts.headers } });
+  if (r.status === 401 && path !== "login" && path !== "setup") {
+    sessionGen++;
+    resetSessionState();
+    void enterUnauthed();
+    throw new Error("login");
+  }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return r;
+}
+
+function resetSessionState() {
+  ui.expanded.clear();
+  ui.confirming = null;
+  ui.files = {};
+  ui.filesLoading.clear();
+  ui.tag = null;
+  ui.admin = false;
+  ui.me = null;
+  ui.view = "torrents";
+  ui.usersConfirming = null;
+  ui.usersResetting = null;
+  usersCache = [];
+  $("usersList").replaceChildren();
+  $("addUserForm").reset();
+  $("setupCode").value = "";
+  $("whoami").textContent = "";
+  torrentsCache = [];
+}
+
+function showApp(authed) {
+  $("app").classList.toggle("hidden", !authed);
+  if (authed) {
+    $("setup").classList.add("hidden");
+    $("login").classList.add("hidden");
+  }
+}
+
+async function enterUnauthed() {
+  const gen = sessionGen;
+  $("loginMsg").classList.add("hidden");
+  $("setupMsg").classList.add("hidden");
+  try {
+    const r = await fetch("api/setup", { headers: { "X-Torrdo": "1" } });
+    if (gen !== sessionGen) return;
+    if (r.ok) {
+      const data = await r.json();
+      if (gen !== sessionGen) return;
+      if (data.needed) {
+        $("app").classList.add("hidden");
+        $("login").classList.add("hidden");
+        $("setup").classList.remove("hidden");
+        return;
+      }
+    }
+  } catch (_) { /* fall through to login */ }
+  if (gen !== sessionGen) return;
+  $("setup").classList.add("hidden");
+  $("login").classList.remove("hidden");
+  $("app").classList.add("hidden");
+}
+
+function allowedTabs() {
+  return ui.admin ? TABS : ["mine"];
+}
+
+function applyRoleUI() {
+  $("usersBtn").classList.toggle("hidden", !ui.admin);
+  const showTabs = ui.admin && ui.view === "torrents";
+  $("tabBar").classList.toggle("hidden", !showTabs);
+  if (!allowedTabs().includes(ui.tab)) setTab("mine");
+  else syncTabButtons();
+  updateTorrentsViewVisibility();
+}
+
+function updateTorrentsViewVisibility() {
+  const torrents = ui.view === "torrents";
+  $("addForm").classList.toggle("hidden", !torrents);
+  $("list").classList.toggle("hidden", !torrents);
+  $("usersPanel").classList.toggle("hidden", torrents);
+  if (!torrents) $("emptyState").classList.add("hidden");
+}
+
+function syncTabButtons() {
+  document.querySelectorAll(".seg button").forEach(btn => {
+    const on = btn.dataset.tab === ui.tab;
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  });
+}
+
+function openUsersPanel() {
+  ui.view = "users";
+  ui.usersConfirming = null;
+  ui.usersResetting = null;
+  $("usersErr").classList.add("hidden");
+  $("usersErr").textContent = "";
+  applyRoleUI();
+  void loadUsersPanel();
+}
+
+function closeUsersPanel() {
+  ui.view = "torrents";
+  ui.usersConfirming = null;
+  ui.usersResetting = null;
+  $("usersErr").classList.add("hidden");
+  applyRoleUI();
+  renderList();
+}
+
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 3000);
+}
+
+function size(b) {
+  b = Number(b) || 0;
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return b.toFixed(i ? 1 : 0) + " " + u[i];
+}
+
+function formatSpeed(bps) {
+  bps = Number(bps) || 0;
+  if (!bps) return null;
+  const u = ["B/s", "KB/s", "MB/s", "GB/s"];
+  let i = 0;
+  let v = bps;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(i ? 1 : 0) + " " + u[i];
+}
+
+function formatEta(sec) {
+  sec = Number(sec) || 0;
+  if (!sec || sec >= 8640000) return null;
+  if (sec < 60) return Math.round(sec) + " s";
+  if (sec < 3600) return Math.round(sec / 60) + " min";
+  if (sec < 86400) return Math.round(sec / 3600) + " h";
+  return Math.round(sec / 86400) + " d";
+}
+
+function isPaused(state) { return PAUSED.has(state); }
+
+function isActiveTorrent(t) {
+  return t.progress < 1 && !isPaused(t.state);
+}
+
+function isChecking(state) {
+  return state === "metaDL" || (state && state.includes("checking"));
+}
+
+function parseUrls(raw) {
+  return raw.trim().split(/[\s\n]+/).filter(Boolean).join("\n");
+}
+
+function svgIcon(kind) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "24");
+  svg.setAttribute("height", "24");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  if (kind === "spinner") {
+    svg.classList.add("spinner");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M12 2a10 10 0 0 1 10 10");
+    svg.append(path);
+    return svg;
+  }
+  if (kind === "folder") {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M4 5h5l2 2h9v12H4V5z");
+    svg.append(path);
+    return svg;
+  }
+  if (kind === "file") {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6z");
+    const line = document.createElementNS(ns, "path");
+    line.setAttribute("d", "M14 2v6h6");
+    svg.append(path, line);
+    return svg;
+  }
+  if (kind === "upload") {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12");
+    svg.append(path);
+    return svg;
+  }
+  return svg;
+}
+
+function torrentIcon(t) {
+  if (t.progress < 1 && isChecking(t.state)) return "spinner";
+  if (t.kind === "folder") return "folder";
+  return "file";
+}
+
+function updateStats(list) {
+  const active = list.filter(isActiveTorrent);
+  if (!active.length) {
+    $("stats").textContent = "Idle";
+    return;
+  }
+  const totalSpeed = active.reduce((s, t) => s + (Number(t.dlspeed) || 0), 0);
+  const spd = formatSpeed(totalSpeed) || "0 B/s";
+  $("stats").textContent = "\u2193 " + spd + " \u00b7 " + active.length + " active";
+}
+
+function filterTab(list) {
+  if (ui.tab === "active") return list.filter(t => t.progress < 1);
+  if (ui.tab === "done") return list.filter(t => t.progress >= 1);
+  if (ui.tab === "mine") return list.filter(isMine);
+  return list;
+}
+
+function emptyMessage() {
+  if (ui.tab === "active") return "Nothing downloading";
+  if (ui.tab === "done") return "No finished torrents yet";
+  if (ui.tab === "mine") {
+    if (!ui.admin) return "Nothing here yet. Add a magnet link or a .torrent file above.";
+    return "Torrents you add show up here";
+  }
+  return "Paste a magnet link to start";
+}
+
+function metaLeft(t) {
+  const done = t.progress >= 1;
+  if (done) return size(t.size);
+  if (t.state === "metaDL") return "Fetching info\u2026";
+  if (ERRORS.has(t.state)) {
+    const p = document.createElement("span");
+    p.className = "danger";
+    p.textContent = "Error";
+    return p;
+  }
+  const pct = (t.progress * 100).toFixed(0) + "%";
+  if (isPaused(t.state)) return "Paused \u00b7 " + pct;
+  const dl = size(t.downloaded != null ? t.downloaded : t.progress * (t.size || 0));
+  return pct + " \u00b7 " + dl + " of " + size(t.size);
+}
+
+function metaRight(t) {
+  if (t.progress >= 1 || t.state === "metaDL" || ERRORS.has(t.state) || isPaused(t.state)) return null;
+  const parts = [];
+  const spd = formatSpeed(t.dlspeed);
+  if (spd) parts.push(spd);
+  const eta = formatEta(t.eta);
+  if (eta) parts.push(eta);
+  return parts.length ? parts.join(" \u00b7 ") : null;
+}
+
+function setTab(tab) {
+  if (!allowedTabs().includes(tab)) tab = "mine";
+  ui.tab = tab;
+  localStorage.setItem(TAB_KEY, tab);
+  syncTabButtons();
+  renderList();
+}
+
+async function loadFiles(hash) {
+  if (ui.files[hash] || ui.filesLoading.has(hash)) return;
+  const gen = sessionGen;
+  ui.filesLoading.add(hash);
+  try {
+    const r = await api("api/files/" + hash);
+    if (gen !== sessionGen) return;
+    const files = await r.json();
+    if (gen !== sessionGen) return;
+    ui.files[hash] = files;
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+    ui.expanded.delete(hash);
+  } finally {
+    ui.filesLoading.delete(hash);
+    if (gen === sessionGen) renderList();
+  }
+}
+
+function toggleFiles(hash) {
+  if (ui.expanded.has(hash)) ui.expanded.delete(hash);
+  else {
+    ui.expanded.add(hash);
+    loadFiles(hash);
+  }
+  renderList();
+}
+
+async function doAction(path, body, okMsg) {
+  const gen = sessionGen;
+  try {
+    await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (gen !== sessionGen) return;
+    toast(okMsg);
+    await refresh();
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+  }
+}
+
+function buildCard(t) {
+  const done = t.progress >= 1;
+  const card = document.createElement("li");
+  card.className = "card";
+
+  const head = document.createElement("div");
+  head.className = "card-head";
+  const iconWrap = document.createElement("div");
+  iconWrap.className = "icon-wrap" + (torrentIcon(t) === "spinner" ? " accent" : "");
+  iconWrap.append(svgIcon(torrentIcon(t)));
+  const name = document.createElement("div");
+  name.className = "name";
+  name.textContent = t.name;
+  head.append(iconWrap, name);
+  card.append(head);
+
+  if (!done) {
+    const prog = document.createElement("div");
+    prog.className = "prog";
+    const fill = document.createElement("span");
+    fill.style.width = Math.min(100, t.progress * 100) + "%";
+    prog.append(fill);
+    card.append(prog);
+  }
+
+  const metaRow = document.createElement("div");
+  metaRow.className = "meta-row";
+  const left = metaLeft(t);
+  const leftEl = document.createElement("span");
+  if (left instanceof Node) leftEl.append(left);
+  else leftEl.textContent = left;
+  metaRow.append(leftEl);
+  const rightText = metaRight(t);
+  if (rightText) {
+    const right = document.createElement("span");
+    right.textContent = rightText;
+    metaRow.append(right);
+  }
+  card.append(metaRow);
+
+  if (done) {
+    const saveRow = document.createElement("div");
+    const pill = document.createElement("a");
+    pill.className = "pill";
+    pill.href = "dl/" + t.hash + "?t=" + encodeURIComponent(t.token);
+    saveLink(pill);
+    pill.textContent = t.kind === "folder" ? "Save zip" : "Save file";
+    saveRow.append(pill);
+    card.append(saveRow);
+  }
+
+  if (done && t.kind === "folder") {
+    const ft = document.createElement("button");
+    ft.type = "button";
+    ft.className = "btn-text files-toggle";
+    ft.textContent = ui.expanded.has(t.hash) ? "Hide files" : "Files";
+    ft.addEventListener("click", () => toggleFiles(t.hash));
+    card.append(ft);
+
+    if (ui.expanded.has(t.hash)) {
+      const ul = document.createElement("ul");
+      ul.className = "file-list";
+      if (ui.filesLoading.has(t.hash)) {
+        const li = document.createElement("li");
+        li.className = "text-secondary";
+        li.textContent = "Loading\u2026";
+        ul.append(li);
+      } else if (ui.files[t.hash]) {
+        for (const f of ui.files[t.hash]) {
+          const li = document.createElement("li");
+          const fn = document.createElement("span");
+          fn.className = "fname";
+          const nameSpan = document.createElement("span");
+          nameSpan.textContent = f.name;
+          const sz = document.createElement("span");
+          sz.className = "text-secondary";
+          sz.textContent = " \u00b7 " + size(f.size);
+          fn.append(nameSpan, sz);
+          li.append(fn);
+          if (f.progress != null && f.progress < 1) {
+            const pct = document.createElement("span");
+            pct.className = "text-secondary";
+            pct.textContent = (f.progress * 100).toFixed(0) + "%";
+            li.append(pct);
+          } else {
+            const a = document.createElement("a");
+            a.className = "pill";
+            a.href = "dl/" + t.hash + "/" + f.index + "?t=" + encodeURIComponent(t.token);
+            saveLink(a);
+            a.textContent = "Save";
+            li.append(a);
+          }
+          ul.append(li);
+        }
+      }
+      card.append(ul);
+    }
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "card-actions";
+  const pauseBtn = document.createElement("button");
+  pauseBtn.type = "button";
+  const paused = isPaused(t.state);
+  pauseBtn.textContent = paused ? "Resume" : "Pause";
+  pauseBtn.addEventListener("click", () => {
+    doAction(paused ? "api/resume" : "api/pause", { hash: t.hash }, paused ? "Resumed" : "Paused");
+  });
+  const remBtn = document.createElement("button");
+  remBtn.type = "button";
+  remBtn.textContent = "Remove";
+  remBtn.addEventListener("click", () => {
+    ui.confirming = t.hash;
+    renderList();
+  });
+  actions.append(pauseBtn, remBtn);
+  card.append(actions);
+
+  if (ui.confirming === t.hash) {
+    const box = document.createElement("div");
+    box.className = "confirm-box";
+    const q = document.createElement("p");
+    q.textContent = "Remove this torrent?";
+    const btns = document.createElement("div");
+    btns.className = "confirm-btns";
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "btn-text";
+    keep.textContent = "Remove torrent";
+    keep.addEventListener("click", () => {
+      ui.confirming = null;
+      doAction("api/delete", { hash: t.hash, deleteFiles: false }, "Removed");
+    });
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn-text btn-danger-text";
+    del.textContent = "Remove and delete files";
+    del.addEventListener("click", () => {
+      ui.confirming = null;
+      doAction("api/delete", { hash: t.hash, deleteFiles: true }, "Removed");
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn-text";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => {
+      ui.confirming = null;
+      renderList();
+    });
+    btns.append(keep, del, cancel);
+    box.append(q, btns);
+    card.append(box);
+  }
+
+  return card;
+}
+
+function renderList() {
+  if (ui.view !== "torrents") return;
+  const sorted = [...torrentsCache].sort((a, b) => (b.added_on || 0) - (a.added_on || 0));
+  updateStats(sorted);
+  const filtered = filterTab(sorted);
+  const empty = $("emptyState");
+  const list = $("list");
+  if (!filtered.length) {
+    empty.textContent = emptyMessage();
+    empty.classList.remove("hidden");
+    list.replaceChildren();
+    return;
+  }
+  empty.classList.add("hidden");
+  list.replaceChildren(...filtered.map(buildCard));
+}
+
+function showUsersErr(msg) {
+  const el = $("usersErr");
+  if (!msg) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  el.textContent = msg;
+  el.classList.remove("hidden");
+}
+
+function buildUserRow(u) {
+  const card = document.createElement("li");
+  card.className = "card";
+
+  const nameRow = document.createElement("div");
+  nameRow.className = "user-row-name";
+  nameRow.append(document.createTextNode(u.user));
+  const badges = document.createElement("span");
+  badges.className = "user-badges";
+  if (u.admin) {
+    const ab = document.createElement("span");
+    ab.className = "user-admin-badge";
+    ab.textContent = "Admin";
+    badges.append(ab);
+  }
+  if (ui.me && u.user === ui.me) {
+    badges.append(document.createTextNode(" (you)"));
+  }
+  nameRow.append(badges);
+  card.append(nameRow);
+
+  const actions = document.createElement("div");
+  actions.className = "user-actions";
+
+  const resetBtn = document.createElement("button");
+  resetBtn.type = "button";
+  resetBtn.className = "btn-text";
+  resetBtn.textContent = ui.usersResetting === u.user ? "Cancel" : "Reset password";
+  resetBtn.addEventListener("click", () => {
+    ui.usersResetting = ui.usersResetting === u.user ? null : u.user;
+    renderUsersList();
+  });
+  actions.append(resetBtn);
+
+  const self = ui.me && u.user === ui.me;
+  if (!self) {
+    const remBtn = document.createElement("button");
+    remBtn.type = "button";
+    remBtn.className = "btn-text btn-danger-text";
+    remBtn.textContent = "Remove";
+    remBtn.addEventListener("click", () => {
+      ui.usersConfirming = u.user;
+      renderUsersList();
+    });
+    actions.append(remBtn);
+  }
+  card.append(actions);
+
+  if (ui.usersResetting === u.user) {
+    const row = document.createElement("div");
+    row.className = "user-reset-row";
+    const inp = document.createElement("input");
+    inp.type = "password";
+    inp.autocomplete = "new-password";
+    inp.setAttribute("aria-label", "New password for " + u.user);
+    inp.placeholder = "New password";
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn-primary";
+    save.textContent = "Save";
+    save.addEventListener("click", () => void resetUserPassword(u.user, inp.value, inp));
+    row.append(inp, save);
+    card.append(row);
+  }
+
+  if (ui.usersConfirming === u.user) {
+    const box = document.createElement("div");
+    box.className = "confirm-box";
+    const q = document.createElement("p");
+    q.textContent = "Remove this user? Their torrents will stay.";
+    const btns = document.createElement("div");
+    btns.className = "confirm-btns";
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "btn-text btn-danger-text";
+    yes.textContent = "Remove user";
+    yes.addEventListener("click", () => void deleteUser(u.user));
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn-text";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => {
+      ui.usersConfirming = null;
+      renderUsersList();
+    });
+    btns.append(yes, cancel);
+    box.append(q, btns);
+    card.append(box);
+  }
+
+  return card;
+}
+
+function renderUsersList() {
+  if (ui.view !== "users") return;
+  $("usersList").replaceChildren(...usersCache.map(buildUserRow));
+}
+
+async function loadUsersPanel() {
+  const gen = sessionGen;
+  showUsersErr("");
+  try {
+    const r = await api("api/users");
+    if (gen !== sessionGen) return;
+    usersCache = await r.json();
+    if (gen !== sessionGen) return;
+    renderUsersList();
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message === "login") return;
+    showUsersErr(e.message);
+  }
+}
+
+async function resetUserPassword(username, password, inputEl) {
+  if (password.length < 8) {
+    toast("Password must be at least 8 characters");
+    return;
+  }
+  const gen = sessionGen;
+  try {
+    await api("api/users/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    if (gen !== sessionGen) return;
+    toast("Password updated");
+    ui.usersResetting = null;
+    if (inputEl) inputEl.value = "";
+    await loadUsersPanel();
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+  }
+}
+
+async function deleteUser(username) {
+  const gen = sessionGen;
+  try {
+    await api("api/users/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username }),
+    });
+    if (gen !== sessionGen) return;
+    toast("User removed");
+    ui.usersConfirming = null;
+    await loadUsersPanel();
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+  }
+}
+
+async function refresh() {
+  const gen = sessionGen;
+  try {
+    if (!ui.tag) {
+      const me = await (await api("api/me")).json();
+      if (gen !== sessionGen) return;
+      ui.tag = me.tag;
+      ui.admin = !!me.admin;
+      ui.me = me.user;
+      $("whoami").textContent = me.user;
+      applyRoleUI();
+    }
+    const r = await api("api/torrents");
+    if (gen !== sessionGen) return;
+    showApp(true);
+    torrentsCache = await r.json();
+    if (ui.view === "torrents") renderList();
+    else updateStats([...torrentsCache].sort((a, b) => (b.added_on || 0) - (a.added_on || 0)));
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+  }
+}
+
+async function addTorrents(fd, clear) {
+  const gen = sessionGen;
+  await api("api/add", { method: "POST", body: fd });
+  if (gen !== sessionGen) return;
+  toast("Added");
+  if (clear.magnet) $("magnetInput").value = "";
+  if (clear.files) $("fileInput").value = "";
+  await refresh();
+}
+
+$("setupForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const msg = $("setupMsg");
+  msg.classList.add("hidden");
+  msg.textContent = "";
+  const password = $("setupPw").value;
+  const password2 = $("setupPw2").value;
+  if (password.length < 8) {
+    msg.textContent = "Password must be at least 8 characters";
+    msg.classList.remove("hidden");
+    return;
+  }
+  if (password !== password2) {
+    msg.textContent = "Passwords do not match";
+    msg.classList.remove("hidden");
+    return;
+  }
+  const gen = sessionGen;
+  try {
+    await api("setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: $("setupCode").value,
+        username: $("setupUser").value,
+        password,
+      }),
+    });
+    if (gen !== sessionGen) return;
+    $("setupPw").value = "";
+    $("setupPw2").value = "";
+    ui.tag = null;
+    ui.admin = false;
+    ui.me = null;
+    await refresh();
+  } catch (err) {
+    if (gen !== sessionGen) return;
+    if (err.message === "login") return;
+    msg.textContent = err.message;
+    msg.classList.remove("hidden");
+  }
+});
+
+$("loginForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const msg = $("loginMsg");
+  msg.classList.add("hidden");
+  msg.textContent = "";
+  const gen = sessionGen;
+  try {
+    await api("login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("username").value, password: $("pw").value }) });
+    if (gen !== sessionGen) return;
+    $("pw").value = "";
+    ui.tag = null;
+    ui.admin = false;
+    ui.me = null;
+    ui.view = "torrents";
+    await refresh();
+  } catch (err) {
+    if (gen !== sessionGen) return;
+    if (err.message === "login") return;
+    msg.textContent = err.message;
+    msg.classList.remove("hidden");
+  }
+});
+
+$("addForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const urls = parseUrls($("magnetInput").value);
+  if (!urls) return;
+  const fd = new FormData();
+  fd.append("urls", urls);
+  const gen = sessionGen;
+  try {
+    await addTorrents(fd, { magnet: true });
+  } catch (err) {
+    if (gen !== sessionGen) return;
+    if (err.message !== "login") toast(err.message);
+  }
+});
+
+$("fileBtn").append(svgIcon("upload"));
+$("fileBtn").addEventListener("click", () => $("fileInput").click());
+
+$("fileInput").addEventListener("change", async () => {
+  const files = $("fileInput").files;
+  if (!files.length) return;
+  const fd = new FormData();
+  for (const f of files) fd.append("torrents", f, f.name);
+  const gen = sessionGen;
+  try {
+    await addTorrents(fd, { files: true });
+  } catch (err) {
+    if (gen !== sessionGen) return;
+    if (err.message !== "login") toast(err.message);
+  }
+});
+
+$("logoutBtn").addEventListener("click", async () => {
+  sessionGen++;
+  try {
+    await api("logout", { method: "POST" });
+  } catch (_) { /* still show login */ }
+  resetSessionState();
+  showApp(false);
+  void enterUnauthed();
+});
+
+$("usersBtn").addEventListener("click", () => openUsersPanel());
+$("usersBackBtn").addEventListener("click", () => closeUsersPanel());
+
+$("addUserForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  showUsersErr("");
+  const password = $("newUserPw").value;
+  if (password.length < 8) {
+    showUsersErr("Password must be at least 8 characters");
+    return;
+  }
+  const gen = sessionGen;
+  try {
+    await api("api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: $("newUserName").value,
+        password,
+        admin: $("newUserAdmin").checked,
+      }),
+    });
+    if (gen !== sessionGen) return;
+    toast("User added");
+    $("newUserName").value = "";
+    $("newUserPw").value = "";
+    $("newUserAdmin").checked = false;
+    await loadUsersPanel();
+  } catch (err) {
+    if (gen !== sessionGen) return;
+    if (err.message === "login") return;
+    showUsersErr(err.message);
+  }
+});
+
+document.querySelectorAll(".seg button").forEach(btn => {
+  btn.addEventListener("click", () => setTab(btn.dataset.tab));
+});
+syncTabButtons();
+
+refresh();
+setInterval(() => {
+  if (document.visibilityState === "visible" && !$("app").classList.contains("hidden")) refresh();
+}, 3000);
+</script>
+</body>
+</html>
