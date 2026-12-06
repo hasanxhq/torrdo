@@ -1,4 +1,4 @@
-"""Self-test: runs torrdo against a fake qBittorrent. `python3 test_server.py`"""
+"""Self-test: runs torr.do against a fake qBittorrent. `python3 test_server.py`"""
 import http.client
 import io
 import json

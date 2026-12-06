@@ -1,4 +1,4 @@
-# torrdo
+# torr.do
 
 A small web app (PWA) you save to your iPhone's home screen. With it you can add torrents to qBittorrent and download
 finished ones to the phone: single files as they are, folders as a `.zip`.
@@ -27,11 +27,11 @@ finished files straight from qBittorrent's download folder.
 
 ## Requirements
 
-- The same machine as qBittorrent, as a user that can read qBittorrent's download folder. torrdo sends files from
+- The same machine as qBittorrent, as a user that can read qBittorrent's download folder. torr.do sends files from
   the paths qBittorrent reports, so it can't run on a different machine.
 - Python 3.8 or later.
 - qBittorrent 4.x or 5.x with its **Web UI** turned on (Tools → Options → Web UI), and its username and password.
-- HTTPS in front of torrdo: logins use a `Secure` cookie, which Safari only keeps over HTTPS.
+- HTTPS in front of torr.do: logins use a `Secure` cookie, which Safari only keeps over HTTPS.
 
 ## Self-host on your own server
 
@@ -63,15 +63,15 @@ For a Linux machine that runs qBittorrent (on a seedbox like Ultra.cc, see the n
      }
      ```
 
-     For nginx, use the `location` block from **A. Ultra's own subdomain** below in your own `server` block. torrdo
+     For nginx, use the `location` block from **A. Ultra's own subdomain** below in your own `server` block. torr.do
      works under a sub-path (`/torrdo/`) or at the root of a domain.
-   - **torrdo's own HTTPS.** Add `HOST=0.0.0.0`, `TLS_CERT=/path/to/fullchain.pem` and `TLS_KEY=/path/to/privkey.pem`
+   - **torr.do's own HTTPS.** Add `HOST=0.0.0.0`, `TLS_CERT=/path/to/fullchain.pem` and `TLS_KEY=/path/to/privkey.pem`
      to `.env` (e.g. from Let's Encrypt), and restart torrdo when the certificate renews.
 4. Run it as a service. Create `/etc/systemd/system/torrdo.service`, replacing `<user>`:
 
    ```ini
    [Unit]
-   Description=torrdo
+   Description=torr.do
    After=network-online.target
 
    [Service]
@@ -88,7 +88,7 @@ For a Linux machine that runs qBittorrent (on a seedbox like Ultra.cc, see the n
    sudo systemctl daemon-reload && sudo systemctl enable --now torrdo
    ```
 
-5. Get the one-time **setup code** from the log, open torrdo's address and create the admin account:
+5. Get the one-time **setup code** from the log, open torr.do's address and create the admin account:
 
    ```bash
    sudo journalctl -u torrdo | grep "setup code"
@@ -103,7 +103,7 @@ Over SSH on the seedbox:
 
 1. Copy this folder to `~/torrdo`.
 2. Find qBittorrent's Web UI port: `grep -i 'WebUI\\Port' ~/.config/qBittorrent/qBittorrent.conf`.
-3. Pick a free port for torrdo from `app-ports free`, and check nothing already listens on it (`ss -ltn | grep :<port>`):
+3. Pick a free port for torr.do from `app-ports free`, and check nothing already listens on it (`ss -ltn | grep :<port>`):
    the list leaves out ports your own custom apps use.
 4. Create `~/torrdo/.env`, then `chmod 600 ~/torrdo/.env`:
 
@@ -114,7 +114,7 @@ Over SSH on the seedbox:
    PORT=<free port>
    ```
 
-5. Nothing to do for logins yet: on its first start (step 7) torrdo prints a **setup code** to its log. Open the app,
+5. Nothing to do for logins yet: on its first start (step 7) torr.do prints a **setup code** to its log. Open the app,
    enter the code and choose the admin's username and password; then add everyone else from **Users** in the app.
 
    The same can be done over SSH, with changes applying immediately: `adduser <name>` (asks for the password, 8+
@@ -125,7 +125,7 @@ Over SSH on the seedbox:
 
    ```ini
    [Unit]
-   Description=torrdo
+   Description=torr.do
 
    [Service]
    EnvironmentFile=%h/torrdo/.env
@@ -146,7 +146,7 @@ Over SSH on the seedbox:
 
 ### A. Ultra's own subdomain
 
-Address: `https://<user>.<server>.usbx.me/torrdo/`. Ultra's nginx handles HTTPS and torrdo only listens on localhost.
+Address: `https://<user>.<server>.usbx.me/torrdo/`. Ultra's nginx handles HTTPS and torr.do only listens on localhost.
 
 Create `~/.apps/nginx/proxy.d/torrdo.conf`. Check Ultra's "custom nginx proxy" docs for the exact path on your plan.
 
@@ -166,7 +166,7 @@ Then run `app-nginx restart`.
 
 ### B. Your own subdomain and port, reusing the Plex certificate
 
-Address: `https://<your subdomain>:<PORT>/`. This is the same setup as your Plex address. torrdo serves HTTPS itself,
+Address: `https://<your subdomain>:<PORT>/`. This is the same setup as your Plex address. torr.do serves HTTPS itself,
 so add this to `.env`:
 
 ```

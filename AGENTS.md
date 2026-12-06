@@ -1,6 +1,6 @@
-# Working on torrdo
+# Working on torr.do
 
-torrdo is a small self-hosted web app (PWA) for iOS. You add torrents to qBittorrent from it and download finished
+torr.do is a small self-hosted web app (PWA) for iOS. You add torrents to qBittorrent from it and download finished
 ones to the phone. See [README.md](README.md) for what it does and how to deploy it.
 
 ## Layout

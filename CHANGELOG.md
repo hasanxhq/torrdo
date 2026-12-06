@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- The app is now called **torr.do**: page title, home-screen name, headings, log lines and docs. Cookies, the
+  `torrdo-<user>` tags, the `X-Torrdo` header, `TORRDO_USERS`, file paths and service names stay as they are, so
+  nobody is logged out and existing torrents keep their owners.
+
 ## 0.1.0 (2026-12-07)
 
 First release: a self-hosted iOS home-screen web app that drives qBittorrent on a seedbox and serves finished
