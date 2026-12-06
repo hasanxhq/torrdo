@@ -3,7 +3,8 @@
 ## 0.1.0 (2026-12-07)
 
 First release: a self-hosted iOS home-screen web app that drives qBittorrent on a seedbox and serves finished
-downloads to the phone. Python 3.8+ standard library only; deployment guide for Ultra.cc in the README.
+downloads to the phone. Runs on the same machine as qBittorrent; Python 3.8+ standard library only. Setup guides
+for your own server and for Ultra.cc in the README.
 
 ### Added
 - Add torrents from magnet links, `.torrent` URLs or `.torrent` files, and watch their progress.
