@@ -19,5 +19,5 @@
 
 ### Fixed
 - On iOS, **Save** from the home-screen app opened the file in a full-screen viewer with no way back. Saves now
-  open in Safari's sheet, which offers to download, using short-lived signed links (the sheet doesn't share the
-  app's login), and files are always sent as plain downloads.
+  open in the Safari app, which asks to download, using short-lived signed links (Safari doesn't share the app's
+  login), and files are always sent as plain downloads.

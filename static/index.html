@@ -448,11 +448,15 @@
 
 <script>
 const $ = id => document.getElementById(id);
-// From the home screen, iOS opens downloads in a full-screen viewer with no way back; a new window opens in
-// Safari's in-app sheet instead, which offers to download and has a Done button back to the app.
+// From the home screen, iOS opens downloads in a full-screen viewer with no way back, and target=_blank makes them
+// fail ("Load failed"). So there, hand the link to the real Safari app (x-safari-https://, iOS 17+), which asks
+// to download and keeps going in its Downloads list. The link's signed token logs it in without our cookie.
 function saveLink(a) {
   a.setAttribute("download", "");
-  if (navigator.standalone) { a.target = "_blank"; a.rel = "noopener"; }
+  if (navigator.standalone && location.protocol === "https:") {
+    a.href = "x-safari-" + new URL(a.getAttribute("href"), location.href).href;
+    a.removeAttribute("download");
+  }
 }
 const PAUSED = new Set(["pausedDL", "pausedUP", "stoppedDL", "stoppedUP"]);
 const ERRORS = new Set(["error", "missingFiles"]);
