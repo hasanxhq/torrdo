@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Folder downloads are prepared as a zip on the server first (**Prepare zip**, with progress), then saved with a
+  size and resume. Prepared zips are kept for a day after their last download and removed with their torrent.
+- Admins can see how much disk prepared zips use and clear them.
+
 ## 0.1.1 (2026-12-07)
 
 ### Fixed
