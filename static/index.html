@@ -65,6 +65,7 @@
     margin-bottom: 16px;
   }
   .header-left { flex: 1; min-width: 0; }
+  .header-right { display: flex; align-items: center; gap: 10px; }
   .stats { margin: 4px 0 0; }
   button, .btn-link {
     font: inherit;
@@ -136,9 +137,9 @@
     margin-bottom: 16px;
   }
   .seg button {
-    flex: 1;
+    flex: 1 1 auto;
     min-height: 44px;
-    padding: 8px 10px;
+    padding: 8px 8px;
     border-radius: 10px;
     color: var(--text-secondary);
     font-size: 14px;
@@ -288,6 +289,7 @@
     flex-direction: column;
     gap: 14px;
   }
+  .login-card input[type="text"],
   .login-card input[type="password"] {
     font: inherit;
     font-size: 16px;
@@ -327,6 +329,7 @@
 <div id="login" class="login-wrap hidden">
   <form class="login-card" id="loginForm">
     <h1 class="title">torrdo</h1>
+    <input type="text" id="username" placeholder="Username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="Username" required>
     <input type="password" id="pw" placeholder="Password" autocomplete="current-password" aria-label="Password" required>
     <button type="submit" class="btn-primary">Log in</button>
     <p class="danger hidden" id="loginMsg" role="alert"></p>
@@ -339,7 +342,10 @@
       <h1 class="title">torrdo</h1>
       <p class="stats text-secondary" id="stats">Idle</p>
     </div>
-    <button type="button" class="btn-text" id="logoutBtn">Log out</button>
+    <div class="header-right">
+      <span class="text-secondary" id="whoami"></span>
+      <button type="button" class="btn-text" id="logoutBtn">Log out</button>
+    </div>
   </header>
 
   <form id="addForm" class="add-bar">
@@ -353,6 +359,7 @@
     <button type="button" role="tab" data-tab="all" aria-selected="true">All</button>
     <button type="button" role="tab" data-tab="active" aria-selected="false">Active</button>
     <button type="button" role="tab" data-tab="done" aria-selected="false">Done</button>
+    <button type="button" role="tab" data-tab="mine" aria-selected="false">Mine</button>
   </div>
 
   <p class="empty hidden" id="emptyState"></p>
@@ -366,13 +373,17 @@ const $ = id => document.getElementById(id);
 const PAUSED = new Set(["pausedDL", "pausedUP", "stoppedDL", "stoppedUP"]);
 const ERRORS = new Set(["error", "missingFiles"]);
 const TAB_KEY = "torrdo-tab";
+const TABS = ["all", "active", "done", "mine"];
+// The server tags every torrent a user adds with that user's tag (from api/me); "Mine" filters on it.
+const isMine = t => !!ui.tag && (t.tags || "").split(",").some(tag => tag.trim() === ui.tag);
 
 const ui = {
-  tab: localStorage.getItem(TAB_KEY) || "all",
+  tab: TABS.includes(localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : "all",
   expanded: new Set(),
   confirming: null,
   files: {},
   filesLoading: new Set(),
+  tag: null,
 };
 
 let torrentsCache = [];
@@ -503,12 +514,14 @@ function updateStats(list) {
 function filterTab(list) {
   if (ui.tab === "active") return list.filter(t => t.progress < 1);
   if (ui.tab === "done") return list.filter(t => t.progress >= 1);
+  if (ui.tab === "mine") return list.filter(isMine);
   return list;
 }
 
 function emptyMessage() {
   if (ui.tab === "active") return "Nothing downloading";
   if (ui.tab === "done") return "No finished torrents yet";
+  if (ui.tab === "mine") return "Torrents you add show up here";
   return "Paste a magnet link to start";
 }
 
@@ -550,16 +563,21 @@ function setTab(tab) {
 
 async function loadFiles(hash) {
   if (ui.files[hash] || ui.filesLoading.has(hash)) return;
+  const gen = sessionGen;
   ui.filesLoading.add(hash);
   try {
     const r = await api("api/files/" + hash);
-    ui.files[hash] = await r.json();
+    if (gen !== sessionGen) return;
+    const files = await r.json();
+    if (gen !== sessionGen) return;
+    ui.files[hash] = files;
   } catch (e) {
+    if (gen !== sessionGen) return;
     if (e.message !== "login") toast(e.message);
     ui.expanded.delete(hash);
   } finally {
     ui.filesLoading.delete(hash);
-    renderList();
+    if (gen === sessionGen) renderList();
   }
 }
 
@@ -573,11 +591,14 @@ function toggleFiles(hash) {
 }
 
 async function doAction(path, body, okMsg) {
+  const gen = sessionGen;
   try {
     await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (gen !== sessionGen) return;
     toast(okMsg);
     await refresh();
   } catch (e) {
+    if (gen !== sessionGen) return;
     if (e.message !== "login") toast(e.message);
   }
 }
@@ -758,6 +779,12 @@ function renderList() {
 async function refresh() {
   const gen = sessionGen;
   try {
+    if (!ui.tag) {
+      const me = await (await api("api/me")).json();
+      if (gen !== sessionGen) return;
+      ui.tag = me.tag;
+      $("whoami").textContent = me.user;
+    }
     const r = await api("api/torrents");
     if (gen !== sessionGen) return;
     showApp(true);
@@ -770,7 +797,9 @@ async function refresh() {
 }
 
 async function addTorrents(fd, clear) {
+  const gen = sessionGen;
   await api("api/add", { method: "POST", body: fd });
+  if (gen !== sessionGen) return;
   toast("Added");
   if (clear.magnet) $("magnetInput").value = "";
   if (clear.files) $("fileInput").value = "";
@@ -783,8 +812,9 @@ $("loginForm").addEventListener("submit", async e => {
   msg.classList.add("hidden");
   msg.textContent = "";
   try {
-    await api("login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("pw").value }) });
+    await api("login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("username").value, password: $("pw").value }) });
     $("pw").value = "";
+    ui.tag = null;  // whoever logged in now, fetch their user again (a 401 can bring us here without Log out)
     await refresh();
   } catch (err) {
     msg.textContent = err.message;
@@ -798,9 +828,11 @@ $("addForm").addEventListener("submit", async e => {
   if (!urls) return;
   const fd = new FormData();
   fd.append("urls", urls);
+  const gen = sessionGen;
   try {
     await addTorrents(fd, { magnet: true });
   } catch (err) {
+    if (gen !== sessionGen) return;
     if (err.message !== "login") toast(err.message);
   }
 });
@@ -813,9 +845,11 @@ $("fileInput").addEventListener("change", async () => {
   if (!files.length) return;
   const fd = new FormData();
   for (const f of files) fd.append("torrents", f, f.name);
+  const gen = sessionGen;
   try {
     await addTorrents(fd, { files: true });
   } catch (err) {
+    if (gen !== sessionGen) return;
     if (err.message !== "login") toast(err.message);
   }
 });
@@ -829,6 +863,8 @@ $("logoutBtn").addEventListener("click", async () => {
   ui.confirming = null;
   ui.files = {};
   ui.filesLoading.clear();
+  ui.tag = null;
+  $("whoami").textContent = "";
   torrentsCache = [];
   showApp(false);
 });

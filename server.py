@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """torrdo: a tiny qBittorrent front end that also serves finished downloads. Standard library only."""
+import email.parser
+import email.policy
 import hashlib
 import hmac
 import http.cookiejar
@@ -7,7 +9,9 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -18,7 +22,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 __version__ = "0.1.0"  # the only place the version lives
 
-PASSWORD = os.environ["TORRDO_PASSWORD"]
 QBIT = os.environ.get("QBIT_URL", "http://127.0.0.1:8080").rstrip("/")
 QBIT_USER = os.environ.get("QBIT_USER", "")
 QBIT_PASS = os.environ.get("QBIT_PASS", "")
@@ -36,25 +39,122 @@ STATIC = {
 SESSION_SECONDS = 30 * 24 * 3600
 MAX_BODY = 10 * 1024 * 1024
 CHUNK = 1024 * 1024
-# Changing the password invalidates every session.
-KEY = hashlib.sha256(b"torrdo-session:" + PASSWORD.encode()).digest()
+USERS_FILE = os.environ.get("TORRDO_USERS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "users.json"))
+USER_RE = re.compile(r"[a-z0-9_-]{1,32}")
+PBKDF2_ROUNDS = 200_000
+DUMMY_SALT = "00" * 16  # hashed against for unknown users, so a wrong username takes as long as a wrong password
 
 
-def sign(expiry):
-    return hmac.new(KEY, expiry.encode(), hashlib.sha256).hexdigest()
+def tag_for(user):
+    return "torrdo-" + user
+
+
+# --- users: {"secret": hex, "users": {name: {"salt": hex, "hash": hex}}}, re-read on each use so
+# adduser/passwd/deluser take effect without a restart ---
+def load_users():
+    try:
+        with open(USERS_FILE) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {"secret": None, "users": {}}
+
+
+def save_users(data):
+    tmp = USERS_FILE + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        os.fchmod(f.fileno(), 0o600)  # a leftover .tmp keeps its old mode otherwise
+        json.dump(data, f, indent=1)
+    os.replace(tmp, USERS_FILE)
+
+
+def hash_password(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), PBKDF2_ROUNDS).hex()
+
+
+def set_password(user, password):
+    if not USER_RE.fullmatch(user):
+        raise ValueError("usernames are 1-32 characters of a-z, 0-9, _ and -")
+    if len(password) < 8:
+        raise ValueError("passwords need at least 8 characters")
+    data = load_users()
+    data["secret"] = data.get("secret") or secrets.token_hex(32)
+    salt = secrets.token_hex(16)
+    data["users"][user] = {"salt": salt, "hash": hash_password(password, salt)}
+    save_users(data)
+
+
+def delete_user(user):
+    data = load_users()
+    if data["users"].pop(user, None) is None:
+        raise ValueError("no such user: " + user)
+    save_users(data)
+
+
+def sign(user, expiry, data):
+    # The user's password hash is part of the signature: a new password or a deleted user ends their sessions.
+    msg = "%s.%s.%s" % (user, expiry, data["users"][user]["hash"])
+    return hmac.new(bytes.fromhex(data["secret"]), msg.encode(), hashlib.sha256).hexdigest()
+
+
+def session_user(cookie_header):
+    m = re.search(r"(?:^|;)\s*torrdo=([a-z0-9_-]{1,32})\.(\d{1,12})\.([0-9a-f]{64})", cookie_header or "")
+    if not m or int(m[2]) <= time.time():
+        return None
+    data = load_users()
+    if m[1] not in data["users"] or not data.get("secret"):
+        return None
+    return m[1] if hmac.compare_digest(m[3], sign(m[1], m[2], data)) else None
 
 
 login_lock = threading.Lock()
 
 
-def password_ok(guess):
-    # shortcut: one guess per second for the whole server, not per client, since behind nginx every
-    # client is 127.0.0.1. Fine with a long password; add per-IP limits if the app is exposed directly.
+def check_login(user, password):
+    # shortcut: one wrong guess per second for the whole server, not per client, since behind nginx every
+    # client is 127.0.0.1. Fine with long passwords; add per-IP limits if the app is exposed directly.
     with login_lock:
-        ok = hmac.compare_digest(guess.encode(), PASSWORD.encode())
+        u = load_users()["users"].get(user)
+        h = hash_password(password, u["salt"] if u else DUMMY_SALT)
+        ok = u is not None and hmac.compare_digest(h, u["hash"])
         if not ok:
             time.sleep(1)
         return ok
+
+
+def build_add_form(body, ctype, tag):
+    """Rebuild an add request as a fresh multipart form: only the client's `urls` text and `torrents` files are kept,
+    plus the server's own `tags`. Returns (body, content_type), or None if nothing usable was sent.
+
+    Allow-listing beats trying to spot a client-sent `tags` field: whatever the client puts in its form (folded
+    headers, RFC 2231 names, duplicate boundaries), only fields built here reach qBittorrent."""
+    try:
+        msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+            b"Content-Type: " + ctype.encode("latin-1") + b"\r\n\r\n" + body)
+    except (UnicodeEncodeError, ValueError):
+        return None
+    if msg.get_content_type() != "multipart/form-data" or not msg.is_multipart():
+        return None
+    fields = []
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        data = part.get_payload(decode=True) or b""
+        if name == "urls" and data.strip():
+            fields.append(("urls", None, data))
+        elif name == "torrents" and data:
+            fields.append(("torrents", "upload.torrent", data))
+    if not fields:
+        return None
+    fields.append(("tags", None, tag.encode()))
+    boundary = "torrdo-" + secrets.token_hex(16)
+    out = []
+    for name, filename, data in fields:
+        disposition = 'form-data; name="%s"' % name + ('; filename="%s"' % filename if filename else "")
+        out.append(b"--%s\r\nContent-Disposition: %s\r\n%s\r\n" % (
+            boundary.encode(), disposition.encode(),
+            b"Content-Type: application/x-bittorrent\r\n" if filename else b""))
+        out.append(data + b"\r\n")
+    out.append(b"--%s--\r\n" % boundary.encode())
+    return b"".join(out), "multipart/form-data; boundary=" + boundary
 
 
 # --- qBittorrent Web API client (the SID cookie lives in the jar) ---
@@ -118,8 +218,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def authed(self):
-        m = re.search(r"(?:^|;)\s*torrdo=(\d+)\.([0-9a-f]{64})", self.headers.get("Cookie", ""))
-        return bool(m) and int(m[1]) > time.time() and hmac.compare_digest(m[2], sign(m[1]))
+        """The logged-in username, or None."""
+        return session_user(self.headers.get("Cookie"))
 
     def handle_one_request(self):
         try:
@@ -140,10 +240,13 @@ class Handler(BaseHTTPRequestHandler):
             name, ctype = STATIC[path]
             with open(os.path.join(STATIC_DIR, name), "rb") as f:
                 return self.reply(200, f.read(), ctype)
-        if not self.authed():
+        user = self.authed()
+        if not user:
             return self.reply(401, {"error": "login"})
+        if path == "/api/me":
+            return self.reply(200, {"user": user, "tag": tag_for(user)})
         if path == "/api/torrents":
-            keep = ("hash", "name", "progress", "state", "size", "dlspeed", "eta", "added_on")
+            keep = ("hash", "name", "progress", "state", "size", "dlspeed", "eta", "added_on", "tags")
             return self.reply(200, [dict({k: t.get(k) for k in keep}, downloaded=t.get("completed", 0),
                                          kind="folder" if os.path.isdir(t.get("content_path") or "") else "file")
                                     for t in torrents()])
@@ -167,18 +270,26 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length)
         if path == "/login":
             try:
-                guess = json.loads(body).get("password", "")
+                req = json.loads(body)
+                user, guess = req.get("username", ""), req.get("password", "")
             except (ValueError, AttributeError):
-                guess = ""
-            if not isinstance(guess, str) or not password_ok(guess):
-                return self.reply(401, {"error": "Wrong password"})
-            expiry = str(int(time.time()) + SESSION_SECONDS)
-            cookie = "torrdo=%s.%s; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (expiry, sign(expiry), SESSION_SECONDS)
-            return self.reply(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
+                user = guess = None
+            if not isinstance(user, str) or not isinstance(guess, str):
+                user = guess = ""
+            user = user.strip().lower()  # iOS likes to capitalise the first letter
+            if not USER_RE.fullmatch(user) or not check_login(user, guess):
+                return self.reply(401, {"error": "Wrong username or password"})
+            data, expiry = load_users(), str(int(time.time()) + SESSION_SECONDS)
+            if user not in data["users"]:  # deleted between the password check and now
+                return self.reply(401, {"error": "Wrong username or password"})
+            cookie = "torrdo=%s.%s.%s; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (
+                user, expiry, sign(user, expiry, data), SESSION_SECONDS)
+            return self.reply(200, {"ok": True, "user": user}, headers=[("Set-Cookie", cookie)])
         if path == "/logout":
             cookie = "torrdo=; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
             return self.reply(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
-        if not self.authed():
+        user = self.authed()
+        if not user:
             return self.reply(401, {"error": "login"})
         if path in ("/api/pause", "/api/resume", "/api/delete"):
             try:
@@ -204,8 +315,12 @@ class Handler(BaseHTTPRequestHandler):
             ctype = self.headers.get("Content-Type", "")
             if not ctype.startswith("multipart/form-data"):
                 return self.reply(400, {"error": "expected multipart/form-data"})
-            # The form uses qBittorrent's own field names (urls, torrents), so the body passes straight through.
-            result = qbit("torrents/add", body, {"Content-Type": ctype})
+            # The form uses qBittorrent's own field names (urls, torrents), so the body passes through, plus
+            # the adder's tag, set here so nobody can file torrents under someone else's name.
+            form = build_add_form(body, ctype, tag_for(user))
+            if form is None:
+                return self.reply(400, {"error": "Nothing to add"})
+            result = qbit("torrents/add", form[0], {"Content-Type": form[1]})
             if result.strip() == b"Fails.":
                 return self.reply(400, {"error": "qBittorrent could not add that"})
             return self.reply(200, {"ok": True})
@@ -304,7 +419,37 @@ def make_server(host=HOST, port=PORT):
     return httpd
 
 
-if __name__ == "__main__":
+def cli(args):
+    """python3 server.py adduser|passwd <name>  /  deluser <name>  /  users"""
+    import getpass
+    if args[:1] == ["users"] and len(args) == 1:
+        print("\n".join(sorted(load_users()["users"])) or "(no users)")
+    elif args[:1] in (["adduser"], ["passwd"]) and len(args) == 2:
+        if not USER_RE.fullmatch(args[1]):
+            sys.exit("usernames are 1-32 characters of a-z, 0-9, _ and -")
+        exists = args[1] in load_users()["users"]
+        if exists != (args[0] == "passwd"):
+            sys.exit("%s: user %s" % (args[1], "already exists (use passwd)" if exists else "doesn't exist (use adduser)"))
+        pw = getpass.getpass("Password for %s: " % args[1])
+        if pw != getpass.getpass("Again: "):
+            sys.exit("passwords don't match")
+        set_password(args[1], pw)
+        print("saved %s in %s" % (args[1], USERS_FILE))
+    elif args[:1] == ["deluser"] and len(args) == 2:
+        delete_user(args[1])
+        print("deleted " + args[1])
+    else:
+        sys.exit("usage: server.py [adduser <name> | passwd <name> | deluser <name> | users]")
+
+
+if __name__ == "__main__" and len(sys.argv) > 1:
+    try:
+        cli(sys.argv[1:])
+    except ValueError as e:
+        sys.exit(str(e))
+elif __name__ == "__main__":
+    if not load_users()["users"]:
+        sys.exit("No users yet: run `python3 server.py adduser <name>` first.")
     httpd = make_server()
     print("torrdo on %s://%s:%d" % ("https" if TLS_CERT else "http", HOST, PORT), flush=True)
     httpd.serve_forever()
