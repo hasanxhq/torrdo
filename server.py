@@ -118,6 +118,11 @@ def check_login(user, password):
         return ok
 
 
+# Any part named "tags", however the header spells it (param order, quotes, spaces, RFC 2231 name*=), but not filename=.
+TAGS_PART = re.compile(rb"""(?im)^[ \t]*content-disposition[ \t]*:[^\r\n]*?(?<![a-z])name\*?[ \t]*=[ \t]*["']?"""
+                       rb"""(?:utf-8'[a-z-]*')?tags(?![a-z0-9_-])""")
+
+
 def tag_multipart(body, ctype, tag):
     """Add a qBittorrent `tags` field to a multipart/form-data body, refusing one the client set itself."""
     m = re.search(r'boundary="?([^";]+)"?', ctype)
@@ -125,7 +130,7 @@ def tag_multipart(body, ctype, tag):
         return None
     boundary = b"--" + m[1].encode()
     end = body.rfind(boundary + b"--")
-    if end < 0 or re.search(rb'(?i)content-disposition:\s*form-data;\s*name="?tags"?', body):
+    if end < 0 or TAGS_PART.search(body):
         return None
     part = boundary + b'\r\nContent-Disposition: form-data; name="tags"\r\n\r\n' + tag.encode() + b"\r\n"
     return body[:end] + part + body[end:]

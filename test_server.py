@@ -213,6 +213,14 @@ class T(unittest.TestCase):
         self.assertTrue(sent.startswith(body[:-len(b"--X--\r\n")]))
         spoof = body.replace(b"--X--", b'--X\r\nContent-Disposition: form-data; name="tags"\r\n\r\ntorrdo-bob\r\n--X--')
         self.assertEqual(req("POST", "/api/add", spoof, hdr)[0].status, 400)
+        for header in [b'form-data; filename="x"; name="tags"', b"form-data; name='tags'", b'form-data; name = "tags"',
+                       b"form-data; name*=UTF-8''tags", b'FORM-DATA; NAME=TAGS', b'form-data;name=tags']:
+            part = b"--X\r\nContent-Disposition: " + header + b"\r\n\r\ntorrdo-bob\r\n--X--"
+            self.assertIsNone(server.tag_multipart(body.replace(b"--X--", part), hdr["Content-Type"], "t"), header)
+        for header in [b'form-data; name="tagsx"', b'form-data; name="torrents"; filename="tags"',
+                       b'form-data; name="torrents"; filename="tags.torrent"']:
+            part = b"--X\r\nContent-Disposition: " + header + b"\r\n\r\nok\r\n--X--"
+            self.assertIsNotNone(server.tag_multipart(body.replace(b"--X--", part), hdr["Content-Type"], "t"), header)
 
     def test_users_file_stores_only_salted_hashes(self):
         with open(server.USERS_FILE) as f:
