@@ -463,6 +463,11 @@
       <label class="admin-check"><input type="checkbox" id="newUserAdmin"> Admin</label>
       <button type="submit" class="btn-primary">Add</button>
     </form>
+    <section class="add-user-form" aria-label="Prepared zips">
+      <h2>Prepared zips</h2>
+      <p class="text-secondary" id="zipStorage">Checking…</p>
+      <button type="button" class="btn-secondary" id="clearZipsBtn">Clear prepared zips</button>
+    </section>
   </section>
 </main>
 
@@ -1229,9 +1234,42 @@ function renderUsersList() {
   $("usersList").replaceChildren(...usersCache.map(buildUserRow));
 }
 
+// Prepared folder zips take as much disk as the folder; admins can see the total and clear them.
+async function loadZipStorage() {
+  const gen = sessionGen;
+  try {
+    const info = await (await api("api/zips")).json();
+    if (gen !== sessionGen) return;
+    $("zipStorage").textContent = info.count
+      ? info.count + (info.count === 1 ? " zip using " : " zips using ") + size(info.bytes) + " on the server"
+      : "None on the server";
+    $("clearZipsBtn").disabled = !info.bytes;
+  } catch (e) {
+    if (gen !== sessionGen || e.message === "login") return;
+    $("zipStorage").textContent = e.message;
+  }
+}
+
+$("clearZipsBtn").addEventListener("click", async () => {
+  if (!confirm("Delete all prepared zips? Zips being built are kept. Folders can be prepared again.")) return;
+  const gen = sessionGen;
+  $("clearZipsBtn").disabled = true;
+  try {
+    const r = await (await api("api/zips/clear", { method: "POST" })).json();
+    if (gen !== sessionGen) return;
+    toast("Freed " + size(r.freed));
+  } catch (e) {
+    if (gen !== sessionGen || e.message === "login") return;
+    toast(e.message);
+  }
+  await loadZipStorage();
+  refresh();
+});
+
 async function loadUsersPanel() {
   const gen = sessionGen;
   showUsersErr("");
+  loadZipStorage();
   try {
     const r = await api("api/users");
     if (gen !== sessionGen) return;
