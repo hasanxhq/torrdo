@@ -128,6 +128,15 @@ class T(unittest.TestCase):
         r, body = req("GET", "/dl/" + FILE, headers={**self.cookie, "Range": "bytes=-3"})
         self.assertEqual(body, b"789")
         self.assertEqual(req("GET", "/dl/" + FILE, headers={**self.cookie, "Range": "bytes=20-"})[0].status, 416)
+        # resuming: validators are sent, and If-Range only honours the Range while the file is unchanged
+        r, _ = req("GET", "/dl/" + FILE, headers=self.cookie)
+        etag, modified = r.getheader("ETag"), r.getheader("Last-Modified")
+        self.assertTrue(etag and modified)
+        for v in (etag, modified):
+            r, body = req("GET", "/dl/" + FILE, headers={**self.cookie, "Range": "bytes=4-", "If-Range": v})
+            self.assertEqual((r.status, body), (206, b"456789"))
+        r, body = req("GET", "/dl/" + FILE, headers={**self.cookie, "Range": "bytes=4-", "If-Range": '"old"'})
+        self.assertEqual((r.status, body), (200, b"0123456789"))
 
     def test_download_links_work_without_the_cookie(self):
         t = {x["hash"]: x["token"] for x in json.loads(req("GET", "/api/torrents", headers=self.cookie)[1])}
