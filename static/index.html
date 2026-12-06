@@ -448,6 +448,16 @@
 
 <script>
 const $ = id => document.getElementById(id);
+// From the home screen, iOS opens downloads in a full-screen viewer with no way back, and target=_blank makes them
+// fail ("Load failed"). So there, hand the link to the real Safari app (x-safari-https://, iOS 17+), which asks
+// to download and keeps going in its Downloads list. The link's signed token logs it in without our cookie.
+function saveLink(a) {
+  a.setAttribute("download", "");
+  if (navigator.standalone && location.protocol === "https:") {
+    a.href = "x-safari-" + new URL(a.getAttribute("href"), location.href).href;
+    a.removeAttribute("download");
+  }
+}
 const PAUSED = new Set(["pausedDL", "pausedUP", "stoppedDL", "stoppedUP"]);
 const ERRORS = new Set(["error", "missingFiles"]);
 const TAB_KEY = "torrdo-tab";
@@ -832,8 +842,8 @@ function buildCard(t) {
     const saveRow = document.createElement("div");
     const pill = document.createElement("a");
     pill.className = "pill";
-    pill.href = "dl/" + t.hash;
-    pill.setAttribute("download", "");
+    pill.href = "dl/" + t.hash + "?t=" + encodeURIComponent(t.token);
+    saveLink(pill);
     pill.textContent = t.kind === "folder" ? "Save zip" : "Save file";
     saveRow.append(pill);
     card.append(saveRow);
@@ -875,8 +885,8 @@ function buildCard(t) {
           } else {
             const a = document.createElement("a");
             a.className = "pill";
-            a.href = "dl/" + t.hash + "/" + f.index;
-            a.setAttribute("download", "");
+            a.href = "dl/" + t.hash + "/" + f.index + "?t=" + encodeURIComponent(t.token);
+            saveLink(a);
             a.textContent = "Save";
             li.append(a);
           }
