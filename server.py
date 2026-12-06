@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import http.cookiejar
 import json
+import logging
 import os
 import re
 import queue
@@ -52,6 +53,33 @@ USERS_FILE = os.environ.get("TORRDO_USERS", os.path.join(os.path.dirname(os.path
 USER_RE = re.compile(r"[a-z0-9_-]{1,32}")
 PBKDF2_ROUNDS = 200_000
 DUMMY_SALT = "00" * 16  # hashed against for unknown users, so a wrong username takes as long as a wrong password
+
+LOG_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
+log = logging.getLogger("torrdo")
+
+
+def parse_log_level(value):
+    return LOG_LEVELS.get((value or "").strip().upper(), logging.INFO)
+
+
+def configure_logging(level=None):
+    lvl = parse_log_level(os.environ.get("LOG_LEVEL", "info") if level is None else level)
+    logging.basicConfig(
+        stream=sys.stderr,
+        level=lvl,
+        format="%(asctime)s %(levelname)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S",
+        force=True,
+    )
+
+
+configure_logging()
 
 
 def tag_for(user):
@@ -149,8 +177,7 @@ def setup_needed():
             return False
         if setup_code is None:
             setup_code = secrets.token_hex(4)
-            print("torrdo setup code: %s  (enter it on the setup page to create the admin account)" % setup_code,
-                  file=sys.stderr, flush=True)
+            log.warning("torrdo setup code: %s  (enter it on the setup page to create the admin account)", setup_code)
     return True
 
 
@@ -162,12 +189,15 @@ def run_setup(code, user, password):
             return 409, "Already set up"
         if not isinstance(code, str) or not hmac.compare_digest(code.strip().lower().encode(), setup_code.encode()):
             time.sleep(1)
+            log.info("setup failed: wrong code")
             return 401, "Wrong setup code"
         try:
             set_password(user, password, admin=True)
         except ValueError as e:
+            log.info("setup failed: %s", e)
             return 400, str(e)
         setup_code = None
+        log.info("setup ok user=%s", user)
 
 
 def sign(user, expiry, data):
@@ -260,20 +290,44 @@ opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.coo
 def qbit_login():
     body = urllib.parse.urlencode({"username": QBIT_USER, "password": QBIT_PASS}).encode()
     req = urllib.request.Request(QBIT + "/api/v2/auth/login", body, {"Referer": QBIT})
-    with opener.open(req, timeout=30) as r:
-        if r.read().strip() != b"Ok.":
-            raise RuntimeError("qBittorrent rejected QBIT_USER/QBIT_PASS")
+    t0 = time.monotonic()
+    try:
+        with opener.open(req, timeout=30) as r:
+            ok = r.read().strip() == b"Ok."
+            ms = int((time.monotonic() - t0) * 1000)
+            if not ok:
+                log.warning("qbit auth/login failed: rejected credentials ms=%d", ms)
+                raise RuntimeError("qBittorrent rejected QBIT_USER/QBIT_PASS")
+            log.debug("qbit auth/login status=%d ms=%d", r.status, ms)
+    except urllib.error.HTTPError as e:
+        log.warning("qbit auth/login status=%d ms=%d", e.code, int((time.monotonic() - t0) * 1000))
+        raise
+    except (urllib.error.URLError, OSError) as e:
+        log.warning("qbit auth/login error=%s ms=%d", getattr(e, "reason", e), int((time.monotonic() - t0) * 1000))
+        raise
 
 
 def qbit(path, data=None, headers=None, retry=True):
     req = urllib.request.Request(QBIT + "/api/v2/" + path, data, {"Referer": QBIT, **(headers or {})})
+    t0 = time.monotonic()
     try:
         with opener.open(req, timeout=60) as r:
-            return r.read()
+            body = r.read()
+            log.debug("qbit %s status=%d ms=%d", path, r.status, int((time.monotonic() - t0) * 1000))
+            return body
     except urllib.error.HTTPError as e:
+        ms = int((time.monotonic() - t0) * 1000)
         if e.code in (401, 403) and retry:
+            log.debug("qbit %s status=%d ms=%d (re-login)", path, e.code, ms)
             qbit_login()
             return qbit(path, data, headers, False)
+        if e.code == 404:
+            log.debug("qbit %s status=%d ms=%d", path, e.code, ms)
+        else:
+            log.warning("qbit %s status=%d ms=%d", path, e.code, ms)
+        raise
+    except (urllib.error.URLError, OSError) as e:
+        log.warning("qbit %s error=%s ms=%d", path, getattr(e, "reason", e), int((time.monotonic() - t0) * 1000))
         raise
 
 
@@ -298,12 +352,58 @@ def disposition(name):
     return "attachment; filename*=UTF-8''" + urllib.parse.quote(name)
 
 
+def redact_path(path):
+    if "?" not in path:
+        return path
+    base, qs = path.split("?", 1)
+    qs = re.sub(r"(^|&)(?:t|%74)=[^&#]*", r"\1t=<redacted>", qs, flags=re.IGNORECASE)
+    return base + "?" + qs
+
+
+class _CountingWriter:
+    """Forwards writes to wfile while counting bytes written (for streamed zips)."""
+
+    def __init__(self, wfile, add):
+        self._wfile = wfile
+        self._add = add
+        self._pos = 0
+
+    def write(self, b):
+        n = self._wfile.write(b)
+        self._pos += n
+        self._add(n)
+        return n
+
+    def tell(self):
+        return self._pos
+
+    def flush(self):
+        self._wfile.flush()
+
+    def writable(self):
+        return True
+
+    def seekable(self):
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "torrdo/" + __version__
+
+    def log_request(self, code="-", size="-"):
+        pass
+
+    def log_message(self, format, *args):
+        log.warning(format, *args)
+
+    def send_response(self, code, message=None):
+        self._status = code
+        super().send_response(code, message)
 
     def reply(self, code, body=b"", ctype="application/json", headers=()):
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
+        self._bytes_total = len(body)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -311,7 +411,9 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if body:
+            self.wfile.write(body)
+            self._bytes_sent += len(body)
 
     def authed(self):
         """The logged-in username, or None."""
@@ -328,22 +430,66 @@ class Handler(BaseHTTPRequestHandler):
         data, expiry = load_users(), str(int(time.time()) + SESSION_SECONDS)
         if user not in data["users"]:  # deleted between the password check and now
             return self.reply(401, {"error": "Wrong username or password"})
+        self._user = user
         cookie = "torrdo=%s.%s.%s; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (
             user, expiry, sign(user, expiry, data), SESSION_SECONDS)
         self.reply(200, {"ok": True, "user": user}, headers=[("Set-Cookie", cookie)])
 
+    def _log_access(self):
+        ms = int((time.monotonic() - self._req_start) * 1000)
+        url_path = urllib.parse.urlsplit(self.path).path
+        level = logging.DEBUG if (
+            not self._aborted and self.command == "GET" and (url_path in STATIC or url_path == "/api/torrents")
+        ) else logging.INFO
+        if self._aborted:
+            total = str(self._bytes_total) if self._bytes_total is not None else "-"
+            bytes_str = "%d/%s aborted" % (self._bytes_sent, total)
+        else:
+            bytes_str = str(self._bytes_sent)
+        parts = [
+            "user=%s" % (self._user or "-"),
+            self.command or "-",
+            redact_path(self.path or "-"),
+            "status=%s" % (self._status if self._status is not None else "-"),
+            "bytes=%s" % bytes_str,
+            "ms=%d" % ms,
+        ]
+        rng = self.headers.get("Range")
+        if rng:
+            parts.append("range=%s" % rng.strip())
+        if self.headers.get("If-Range"):
+            parts.append("if-range=present")
+        log.log(level, " ".join(parts))
+
     def handle_one_request(self):
+        self.command = None
+        self.path = ""
+        self.requestline = ""
+        self.raw_requestline = b""
+        self.headers = {}
+        self._req_start = time.monotonic()
+        self._user = None
+        self._status = None
+        self._bytes_sent = 0
+        self._bytes_total = None
+        self._aborted = False
         try:
             super().handle_one_request()
         except (BrokenPipeError, ConnectionResetError):
+            self._aborted = True
             self.close_connection = True  # client gave up mid-download
         except (urllib.error.URLError, RuntimeError, OSError) as e:
-            self.log_error("upstream error: %s", e)
+            log.warning("upstream error: %s", e)
             try:
                 self.reply(502, {"error": "qBittorrent error: %s" % e})
+            except (BrokenPipeError, ConnectionResetError):
+                self._aborted = True
             except OSError:
                 pass
             self.close_connection = True
+        finally:
+            if self.command or self._status is not None:
+                self._log_access()
 
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
@@ -358,6 +504,7 @@ class Handler(BaseHTTPRequestHandler):
         user = self.authed() or (dl and dl_token_user(urllib.parse.parse_qs(url.query).get("t", [""])[0], dl[1]))
         if not user:
             return self.reply(401, {"error": "login"})
+        self._user = user
         admin = is_admin(user)
         if path == "/api/me":
             return self.reply(200, {"user": user, "tag": tag_for(user), "admin": admin})
@@ -411,18 +558,28 @@ class Handler(BaseHTTPRequestHandler):
         text = lambda k: req.get(k) if isinstance(req.get(k), str) else ""
         name = text("username").strip().lower()  # iOS likes to capitalise the first letter
         if path == "/login":
+            safe_name = name if USER_RE.fullmatch(name) else "-"
             if not USER_RE.fullmatch(name) or not check_login(name, text("password")):
+                log.info("login failed user=%s", safe_name)
                 return self.reply(401, {"error": "Wrong username or password"})
-            return self.session_reply(name)
+            self.session_reply(name)
+            if self._status == 200:
+                log.info("login ok user=%s", name)
+            else:
+                log.info("login failed user=%s", name)
+            return
         if path == "/setup":
             err = run_setup(text("code"), name, text("password"))
             return self.reply(err[0], {"error": err[1]}) if err else self.session_reply(name)
         if path == "/logout":
+            self._user = self.authed()
+            log.info("logout user=%s", self._user or "-")
             cookie = "torrdo=; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
             return self.reply(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
         user = self.authed()
         if not user:
             return self.reply(401, {"error": "login"})
+        self._user = user
         if path.startswith("/api/users"):
             return self.manage_users(user, path, req, name, text("password"))
         if path == "/api/zips/clear":
@@ -551,10 +708,12 @@ class Handler(BaseHTTPRequestHandler):
             if start > end:
                 return self.reply(416, b"", "text/plain", [("Content-Range", "bytes */%d" % size)])
             code = 206
+        total = end - start + 1
+        self._bytes_total = total
         self.send_response(code)
         # Always a generic type: with a real one (video/mp4, ...) iOS opens its full-screen viewer instead of saving.
         self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Content-Length", str(total))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("ETag", etag)
         self.send_header("Last-Modified", modified)
@@ -563,17 +722,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
         self.end_headers()
         f.seek(start)
-        left = end - start + 1
+        left = total
         while left > 0:
             chunk = f.read(min(CHUNK, left))
             if not chunk:
                 break
             self.wfile.write(chunk)
+            self._bytes_sent += len(chunk)
             left -= len(chunk)
 
     def send_zip(self, folder):
         # Streamed and uncompressed (media is already compressed): no temp file, but no size, so no
         # progress bar or resume on the client.
+        self._bytes_total = None
         self.send_response(200)
         self.send_header("Content-Type", "application/zip")
         self.send_header("Content-Disposition", disposition(os.path.basename(folder) + ".zip"))
@@ -581,7 +742,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
         root = os.path.dirname(folder)
-        with zipfile.ZipFile(self.wfile, "w", zipfile.ZIP_STORED, strict_timestamps=False) as zf:
+
+        def _count(n):
+            self._bytes_sent += n
+
+        with zipfile.ZipFile(_CountingWriter(self.wfile, _count), "w", zipfile.ZIP_STORED, strict_timestamps=False) as zf:
             for d, dirs, files in os.walk(folder):
                 dirs.sort()
                 for f in sorted(files):
@@ -682,6 +847,7 @@ def start_zip(h, folder):
             return public(job)
         zip_jobs[h] = {"state": "queued", "done": 0, "total": 0}
         zip_queue.put((h, folder))
+        log.info("zip %s queued", h)
         if zip_worker is None or not zip_worker.is_alive():
             zip_worker = threading.Thread(target=zip_loop, daemon=True)
             zip_worker.start()
@@ -726,7 +892,7 @@ def zip_loop():
                     zip_jobs.pop(h, None)
                     continue
                 zip_jobs[h] = {"state": "failed", "done": 0, "total": 0, "error": msg}
-            print("zip %s failed: %s" % (h, e), file=sys.stderr, flush=True)
+            log.info("zip %s failed: %s", h, e)
 
 
 class ZipError(Exception):
@@ -734,6 +900,8 @@ class ZipError(Exception):
 
 
 def build_zip(h, folder):
+    t0 = time.monotonic()
+
     def check_cancel():
         if zip_jobs[h].get("cancel"):
             raise ZipCancelled()
@@ -753,6 +921,7 @@ def build_zip(h, folder):
     with zip_lock:
         check_cancel()
         zip_jobs[h].update(state="building", done=0, total=total)
+    log.info("zip %s started size=%d", h, total)
     done = 0
     with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED) as zf:
         for full, arc in entries:
@@ -773,6 +942,7 @@ def build_zip(h, folder):
         with open(manifest, "w") as f:
             json.dump({"folder": folder, "sig": sig}, f)
         os.replace(part, zp)
+    log.info("zip %s finished size=%d seconds=%.2f", h, os.path.getsize(zp), time.monotonic() - t0)
 
 
 def zip_storage():
@@ -803,9 +973,12 @@ def clear_zips():
             names = os.listdir(ZIP_DIR)
         except FileNotFoundError:
             names = []
-        for h in {n.split(".")[0] for n in names} - busy:
+        targets = {n.split(".")[0] for n in names} - busy
+        for h in targets:
             remove_zip(h)
-    return max(0, before - zip_storage()[1])
+    freed = max(0, before - zip_storage()[1])
+    log.info("zips cleared count=%d freed=%d", len(targets), freed)
+    return freed
 
 
 def sweep_zips():
@@ -817,9 +990,10 @@ def sweep_zips():
             names = os.listdir(ZIP_DIR)
         except FileNotFoundError:
             return
+        swept = set()
         for n in names:
             h = n.split(".")[0]
-            if h in busy:
+            if h in busy or h in swept:
                 continue
             try:  # last download time lives on the manifest (see Handler.download)
                 old = n.endswith(".json") and now - os.path.getmtime(os.path.join(ZIP_DIR, n)) > ZIP_TTL
@@ -827,6 +1001,9 @@ def sweep_zips():
                 continue
             if n.endswith(".part") or old:
                 remove_zip(h)
+                swept.add(h)
+    if swept:
+        log.info("zips swept count=%d", len(swept))
 
 
 def make_server(host=HOST, port=PORT):
@@ -875,5 +1052,5 @@ elif __name__ == "__main__":
     httpd = make_server()
     sweep_zips()  # leftovers of builds cut short by a restart
     setup_needed()  # prints the setup code on a fresh install
-    print("torrdo on %s://%s:%d" % ("https" if TLS_CERT else "http", HOST, PORT), flush=True)
+    log.info("torrdo on %s://%s:%d", "https" if TLS_CERT else "http", HOST, PORT)
     httpd.serve_forever()
