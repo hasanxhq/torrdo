@@ -24,6 +24,7 @@
     --accent-tint: #DCE6F8;
     --track: #E8DFCC;
     --danger: #B3261E;
+    --btn-primary-fg: #fff;
     --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
   }
   @media (prefers-color-scheme: dark) {
@@ -37,12 +38,13 @@
       --accent-tint: #14233F;
       --track: #262626;
       --danger: #FF6B60;
+      --btn-primary-fg: #000000;
     }
   }
   *, *::before, *::after { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-right));
+    padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
     font: 400 16px/1.45 -apple-system, system-ui, sans-serif;
     background: var(--bg);
     color: var(--text);
@@ -83,7 +85,7 @@
   .btn-text { font-size: 15px; font-weight: 400; padding: 8px 4px; min-height: 44px; }
   .btn-primary {
     background: var(--accent);
-    color: #fff;
+    color: var(--btn-primary-fg);
     font-weight: 600;
     padding: 12px 20px;
     border-radius: 12px;
@@ -135,7 +137,7 @@
   }
   .seg button {
     flex: 1;
-    min-height: 40px;
+    min-height: 44px;
     padding: 8px 10px;
     border-radius: 10px;
     color: var(--text-secondary);
@@ -375,6 +377,7 @@ const ui = {
 
 let torrentsCache = [];
 let toastTimer;
+let sessionGen = 0;
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "X-Torrdo": "1", ...opts.headers } });
@@ -471,14 +474,6 @@ function svgIcon(kind) {
     svg.append(path, line);
     return svg;
   }
-  if (kind === "plus") {
-    const v = document.createElementNS(ns, "line");
-    v.setAttribute("x1", "12"); v.setAttribute("y1", "5"); v.setAttribute("x2", "12"); v.setAttribute("y2", "19");
-    const h = document.createElementNS(ns, "line");
-    h.setAttribute("x1", "5"); h.setAttribute("y1", "12"); h.setAttribute("x2", "19"); h.setAttribute("y2", "12");
-    svg.append(v, h);
-    return svg;
-  }
   if (kind === "upload") {
     const path = document.createElementNS(ns, "path");
     path.setAttribute("d", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12");
@@ -559,11 +554,12 @@ async function loadFiles(hash) {
   try {
     const r = await api("api/files/" + hash);
     ui.files[hash] = await r.json();
-    renderList();
   } catch (e) {
     if (e.message !== "login") toast(e.message);
+    ui.expanded.delete(hash);
   } finally {
     ui.filesLoading.delete(hash);
+    renderList();
   }
 }
 
@@ -658,7 +654,12 @@ function buildCard(t) {
           const li = document.createElement("li");
           const fn = document.createElement("span");
           fn.className = "fname";
-          fn.textContent = f.name;
+          const nameSpan = document.createElement("span");
+          nameSpan.textContent = f.name;
+          const sz = document.createElement("span");
+          sz.className = "text-secondary";
+          sz.textContent = " \u00b7 " + size(f.size);
+          fn.append(nameSpan, sz);
           li.append(fn);
           if (f.progress != null && f.progress < 1) {
             const pct = document.createElement("span");
@@ -755,24 +756,24 @@ function renderList() {
 }
 
 async function refresh() {
-  const addEl = $("magnetInput");
-  const hadFocus = document.activeElement === addEl;
+  const gen = sessionGen;
   try {
     const r = await api("api/torrents");
+    if (gen !== sessionGen) return;
     showApp(true);
     torrentsCache = await r.json();
     renderList();
-    if (hadFocus) addEl.focus();
   } catch (e) {
+    if (gen !== sessionGen) return;
     if (e.message !== "login") toast(e.message);
   }
 }
 
-async function addTorrents(fd) {
+async function addTorrents(fd, clear) {
   await api("api/add", { method: "POST", body: fd });
   toast("Added");
-  $("magnetInput").value = "";
-  $("fileInput").value = "";
+  if (clear.magnet) $("magnetInput").value = "";
+  if (clear.files) $("fileInput").value = "";
   await refresh();
 }
 
@@ -798,7 +799,7 @@ $("addForm").addEventListener("submit", async e => {
   const fd = new FormData();
   fd.append("urls", urls);
   try {
-    await addTorrents(fd);
+    await addTorrents(fd, { magnet: true });
   } catch (err) {
     if (err.message !== "login") toast(err.message);
   }
@@ -813,19 +814,21 @@ $("fileInput").addEventListener("change", async () => {
   const fd = new FormData();
   for (const f of files) fd.append("torrents", f, f.name);
   try {
-    await addTorrents(fd);
+    await addTorrents(fd, { files: true });
   } catch (err) {
     if (err.message !== "login") toast(err.message);
   }
 });
 
 $("logoutBtn").addEventListener("click", async () => {
+  sessionGen++;
   try {
     await api("logout", { method: "POST" });
   } catch (_) { /* still show login */ }
   ui.expanded.clear();
   ui.confirming = null;
   ui.files = {};
+  ui.filesLoading.clear();
   torrentsCache = [];
   showApp(false);
 });
