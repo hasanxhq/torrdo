@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""torrdo: a tiny qBittorrent front end that also serves finished downloads. Standard library only."""
+"""torr.do: a tiny qBittorrent front end that also serves finished downloads. Standard library only."""
 import contextlib
 import email.parser
 import email.utils
@@ -177,7 +177,7 @@ def setup_needed():
             return False
         if setup_code is None:
             setup_code = secrets.token_hex(4)
-            log.warning("torrdo setup code: %s  (enter it on the setup page to create the admin account)", setup_code)
+            log.warning("torr.do setup code: %s  (enter it on the setup page to create the admin account)", setup_code)
     return True
 
 
@@ -1052,5 +1052,5 @@ elif __name__ == "__main__":
     httpd = make_server()
     sweep_zips()  # leftovers of builds cut short by a restart
     setup_needed()  # prints the setup code on a fresh install
-    log.info("torrdo on %s://%s:%d", "https" if TLS_CERT else "http", HOST, PORT)
+    log.info("torr.do on %s://%s:%d", "https" if TLS_CERT else "http", HOST, PORT)
     httpd.serve_forever()

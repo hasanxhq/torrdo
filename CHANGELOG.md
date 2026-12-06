@@ -7,6 +7,11 @@
   size and resume. Prepared zips are kept for a day after their last download and removed with their torrent.
 - Admins can see how much disk prepared zips use and clear them.
 
+### Changed
+- The app is now called **torr.do**: page title, home-screen name, headings, log lines and docs. Cookies, the
+  `torrdo-<user>` tags, the `X-Torrdo` header, `TORRDO_USERS`, file paths and service names stay as they are, so
+  nobody is logged out and existing torrents keep their owners.
+
 ## 0.1.1 (2026-12-07)
 
 ### Fixed

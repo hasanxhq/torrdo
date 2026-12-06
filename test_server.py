@@ -1,4 +1,4 @@
-"""Self-test: runs torrdo against a fake qBittorrent. `python3 test_server.py`"""
+"""Self-test: runs torr.do against a fake qBittorrent. `python3 test_server.py`"""
 import http.client
 import io
 import json
@@ -591,7 +591,7 @@ class T(unittest.TestCase):
                 self.assertEqual(req("POST", "/logout", "", erin_cookie)[0].status, 200)
                 self.wait_logs(cm, lambda out: any("POST /logout" in l for l in out))
             joined = "\n".join(cm.output)
-            self.assertIn("WARNING:torrdo:torrdo setup code: " + code, joined)
+            self.assertIn("WARNING:torrdo:torr.do setup code: " + code, joined)
             self.assertIn("INFO:torrdo:setup failed: wrong code", joined)
             self.assertIn("INFO:torrdo:setup ok user=root", joined)
             self.assertIn("INFO:torrdo:login failed user=erin", joined)
