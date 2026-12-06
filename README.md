@@ -194,6 +194,12 @@ When the certificate renews, convert it again and run `systemctl --user restart 
 Open the address in Safari, then tap Share → **Add to Home Screen**. The home-screen app keeps its own cookies, so you
 log in once inside it.
 
+## Logs
+
+torrdo writes `<ISO time> <LEVEL> <message>` to stderr, which systemd sends to the journal (`journalctl --user -u torrdo -f`,
+or `sudo journalctl -u torrdo -f` for a system service). Set `LOG_LEVEL=debug` in `.env` (`info` by default) to also log
+static files, the 3 s torrent poll, and every qBittorrent API call. Passwords, cookies, and download tokens are never logged.
+
 ## Test
 
 ```bash
