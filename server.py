@@ -16,6 +16,8 @@ import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+__version__ = "0.1.0"  # the only place the version lives
+
 PASSWORD = os.environ["TORRDO_PASSWORD"]
 QBIT = os.environ.get("QBIT_URL", "http://127.0.0.1:8080").rstrip("/")
 QBIT_USER = os.environ.get("QBIT_USER", "")
@@ -88,7 +90,7 @@ def disposition(name):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "torrdo"
+    server_version = "torrdo/" + __version__
 
     def reply(self, code, body=b"", ctype="application/json", headers=()):
         if isinstance(body, (dict, list)):
