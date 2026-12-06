@@ -294,6 +294,8 @@ class T(unittest.TestCase):
         self.assertEqual(post("/api/users/delete", {"username": "frank"}), 404)
         self.assertEqual(post("/api/users", {"username": "hank", "password": "hank pass", "admin": True}), 200)
         self.assertTrue(server.is_admin("hank"))
+        self.assertEqual(post("/api/users/password", {"username": "hank", "password": "new hank pass"}), 200)
+        self.assertTrue(server.is_admin("hank"))  # a reset keeps the role
         server.delete_user("hank")
 
     def test_first_run_setup(self):
