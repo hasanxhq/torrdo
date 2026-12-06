@@ -1243,7 +1243,7 @@ async function loadZipStorage() {
     $("zipStorage").textContent = info.count
       ? info.count + (info.count === 1 ? " zip using " : " zips using ") + size(info.bytes) + " on the server"
       : "None on the server";
-    $("clearZipsBtn").disabled = !info.bytes;
+    $("clearZipsBtn").disabled = !info.count && !info.bytes;
   } catch (e) {
     if (gen !== sessionGen || e.message === "login") return;
     $("zipStorage").textContent = e.message;

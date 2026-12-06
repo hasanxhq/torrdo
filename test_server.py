@@ -184,7 +184,8 @@ class T(unittest.TestCase):
         self.assertEqual((r.status, part), (206, body[10:]))  # resumable
         # the folder changes: the old zip is dropped and downloads fall back to the streamed zip
         extra = os.path.join(DATA, "Show", "new.txt")
-        open(extra, "wb").write(b"new")
+        with open(extra, "wb") as f:
+            f.write(b"new")
         try:
             r, body = req("GET", "/dl/" + FOLDER, headers=self.cookie)
             self.assertEqual((r.status, r.getheader("Content-Length")), (200, None))
@@ -214,6 +215,27 @@ class T(unittest.TestCase):
         self.assertEqual(self.wait_zip(FOLDER)["state"], "ready")
         self.assertEqual(req("POST", "/api/delete", json.dumps({"hash": FOLDER}), hdr)[0].status, 200)
         self.assertFalse(any(os.path.exists(p) for p in server.zip_paths(FOLDER)))
+        # removing a torrent while its zip is building cancels the build and leaves nothing behind
+        gate = threading.Event()
+        real = server.folder_signature
+        server.folder_signature = lambda e: (gate.wait(5), real(e))[1]
+        try:
+            req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)
+            self.assertEqual(req("POST", "/api/delete", json.dumps({"hash": FOLDER}), hdr)[0].status, 200)
+        finally:
+            gate.set()
+            server.folder_signature = real
+        self.assertEqual(self.wait_zip(FOLDER, ("none",))["state"], "none")
+        self.assertFalse(any(os.path.exists(p) for p in server.zip_paths(FOLDER)))
+        # a regular user can't prepare someone else's folder; a leftover .part is swept
+        server.set_password("ab12", "their password")
+        u = self.login("ab12", "their password")
+        self.assertEqual(req("POST", "/api/zip", json.dumps({"hash": FOLDER}), u)[0].status, 404)
+        os.makedirs(server.ZIP_DIR, exist_ok=True)
+        part = server.zip_paths("e" * 40)[2]
+        open(part, "wb").close()
+        server.sweep_zips()
+        self.assertFalse(os.path.exists(part))
 
     def test_admin_clears_prepared_zips(self):
         hdr = {**self.cookie, "X-Torrdo": "1"}

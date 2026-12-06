@@ -442,7 +442,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, start_zip(h, t["content_path"]))
             if path == "/api/delete":
                 qbit_form("torrents/delete", hashes=h, deleteFiles="true" if req.get("deleteFiles") is True else "false")
-                remove_zip(h)
+                drop_zip(h)
             else:
                 # qBittorrent 5 renamed pause/resume to stop/start; older versions only know the old names.
                 new, old = ("torrents/stop", "torrents/pause") if path == "/api/pause" else ("torrents/start", "torrents/resume")
@@ -498,8 +498,11 @@ class Handler(BaseHTTPRequestHandler):
         if os.path.isdir(p):
             zp = prepared_zip(t["hash"], p)
             if zp:
-                os.utime(zp)  # keeps it past the next sweep
-                return self.send_file(zp, os.path.basename(p) + ".zip")
+                try:
+                    os.utime(zp)  # keeps it past the next sweep
+                    return self.send_file(zp, os.path.basename(p) + ".zip")
+                except FileNotFoundError:  # cleared just now: stream instead
+                    pass
             return self.send_zip(p)
         if os.path.isfile(p):
             return self.send_file(p)
@@ -631,7 +634,10 @@ def prepared_zip(h, folder):
     except OSError:  # a file vanished mid-walk: treat as changed
         sig = None
     if not os.path.isfile(zp) or built.get("folder") != folder or built.get("sig") != sig:
-        remove_zip(h)
+        with zip_lock:
+            job = zip_jobs.get(h)
+            if not (job and job["state"] in ("queued", "building")):  # never under a running rebuild
+                remove_zip(h)
         return None
     return zp
 
@@ -640,13 +646,17 @@ def zip_status(h):
     """The `zip` object for api/torrents (cheap: no folder walk)."""
     with zip_lock:
         job = zip_jobs.get(h)
-    if job:
-        return dict(job)
-    zp = zip_paths(h)[0]
-    if os.path.isfile(zp):
-        size = os.path.getsize(zp)
-        return {"state": "ready", "done": size, "total": size}
-    return {"state": "none", "done": 0, "total": 0}
+        if job:
+            return public(job)
+    try:
+        size = os.path.getsize(zip_paths(h)[0])
+    except OSError:
+        return {"state": "none", "done": 0, "total": 0}
+    return {"state": "ready", "done": size, "total": size}
+
+
+def public(job):
+    return {k: v for k, v in job.items() if k != "cancel"}
 
 
 def start_zip(h, folder):
@@ -654,19 +664,36 @@ def start_zip(h, folder):
     global zip_worker
     with zip_lock:
         job = zip_jobs.get(h)
-        if job and job["state"] in ("queued", "building"):
-            return dict(job)
+        if job and job["state"] in ("queued", "building") and not job.get("cancel"):
+            return public(job)
     if prepared_zip(h, folder):
         return zip_status(h)
     with zip_lock:
-        if h in zip_jobs and zip_jobs[h]["state"] in ("queued", "building"):
-            return dict(zip_jobs[h])
+        job = zip_jobs.get(h)
+        if job and job["state"] in ("queued", "building"):
+            job.pop("cancel", None)  # removed and re-added before the worker got to it: build after all
+            return public(job)
         zip_jobs[h] = {"state": "queued", "done": 0, "total": 0}
         zip_queue.put((h, folder))
-        if zip_worker is None:
+        if zip_worker is None or not zip_worker.is_alive():
             zip_worker = threading.Thread(target=zip_loop, daemon=True)
             zip_worker.start()
-        return dict(zip_jobs[h])
+        return public(zip_jobs[h])
+
+
+def drop_zip(h):
+    """The torrent is gone: cancel a queued or running build and delete its files."""
+    with zip_lock:
+        job = zip_jobs.get(h)
+        if job and job["state"] in ("queued", "building"):
+            job["cancel"] = True  # the worker stops and cleans up
+            return
+        zip_jobs.pop(h, None)
+        remove_zip(h)
+
+
+class ZipCancelled(Exception):
+    pass
 
 
 def zip_loop():
@@ -676,6 +703,10 @@ def zip_loop():
             build_zip(h, folder)
             with zip_lock:
                 zip_jobs.pop(h, None)
+        except ZipCancelled:
+            with zip_lock:
+                zip_jobs.pop(h, None)
+                remove_zip(h)
         except Exception as e:  # report every failure on the card; keep the worker alive
             remove_zip(h)
             if isinstance(e, OSError) and e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
@@ -692,6 +723,12 @@ class ZipSpaceError(Exception):
 
 
 def build_zip(h, folder):
+    def check_cancel():
+        if zip_jobs[h].get("cancel"):
+            raise ZipCancelled()
+
+    with zip_lock:
+        check_cancel()
     os.makedirs(ZIP_DIR, exist_ok=True)
     sweep_zips()
     entries = folder_files(folder)
@@ -701,7 +738,8 @@ def build_zip(h, folder):
         raise ZipSpaceError("Not enough disk space on the server")
     zp, manifest, part = zip_paths(h)
     with zip_lock:
-        zip_jobs[h] = {"state": "building", "done": 0, "total": total}
+        check_cancel()
+        zip_jobs[h].update(state="building", done=0, total=total)
     done = 0
     with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED) as zf:
         for full, arc in entries:
@@ -715,10 +753,13 @@ def build_zip(h, folder):
                     dst.write(chunk)
                     done += len(chunk)
                     with zip_lock:
+                        check_cancel()
                         zip_jobs[h]["done"] = done
-    os.replace(part, zp)
-    with open(manifest, "w") as f:
-        json.dump({"folder": folder, "sig": sig}, f)
+    with zip_lock:  # publish atomically, unless the torrent was removed meanwhile
+        check_cancel()
+        with open(manifest, "w") as f:
+            json.dump({"folder": folder, "sig": sig}, f)
+        os.replace(part, zp)
 
 
 def zip_storage():
@@ -727,42 +768,52 @@ def zip_storage():
         names = os.listdir(ZIP_DIR)
     except FileNotFoundError:
         return 0, 0
-    sizes = [os.path.getsize(os.path.join(ZIP_DIR, n)) for n in names if n.endswith((".zip", ".part"))]
-    return sum(1 for n in names if n.endswith(".zip")), sum(sizes)
+    count = total = 0
+    for n in names:
+        if n.endswith((".zip", ".part")):
+            try:
+                total += os.path.getsize(os.path.join(ZIP_DIR, n))
+            except OSError:  # removed meanwhile
+                continue
+            count += n.endswith(".zip")
+    return count, total
 
 
 def clear_zips():
     """Admin cleanup: delete every prepared zip that isn't queued or building. Returns bytes freed."""
     before = zip_storage()[1]
-    with zip_lock:
+    with zip_lock:  # held throughout, so no build can start between the check and the delete
         busy = {h for h, j in zip_jobs.items() if j["state"] in ("queued", "building")}
         for h in [h for h, j in zip_jobs.items() if j["state"] == "failed"]:
             del zip_jobs[h]
-    try:
-        names = os.listdir(ZIP_DIR)
-    except FileNotFoundError:
-        names = []
-    for h in {n.split(".")[0] for n in names} - busy:
-        remove_zip(h)
+        try:
+            names = os.listdir(ZIP_DIR)
+        except FileNotFoundError:
+            names = []
+        for h in {n.split(".")[0] for n in names} - busy:
+            remove_zip(h)
     return max(0, before - zip_storage()[1])
 
 
 def sweep_zips():
     """Delete zips not downloaded within ZIP_TTL, and leftovers of builds cut short by a restart."""
-    try:
-        names = os.listdir(ZIP_DIR)
-    except FileNotFoundError:
-        return
+    now = time.time()
     with zip_lock:
         busy = {h for h, j in zip_jobs.items() if j["state"] in ("queued", "building")}
-    now = time.time()
-    for n in names:
-        h = n.split(".")[0]
-        p = os.path.join(ZIP_DIR, n)
-        if h in busy:
-            continue
-        if n.endswith(".part") or (n.endswith(".zip") and now - os.path.getmtime(p) > ZIP_TTL):
-            remove_zip(h)
+        try:
+            names = os.listdir(ZIP_DIR)
+        except FileNotFoundError:
+            return
+        for n in names:
+            h = n.split(".")[0]
+            if h in busy:
+                continue
+            try:
+                old = n.endswith(".zip") and now - os.path.getmtime(os.path.join(ZIP_DIR, n)) > ZIP_TTL
+            except OSError:
+                continue
+            if n.endswith(".part") or old:
+                remove_zip(h)
 
 
 def make_server(host=HOST, port=PORT):
