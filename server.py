@@ -2,6 +2,7 @@
 """torrdo: a tiny qBittorrent front end that also serves finished downloads. Standard library only."""
 import contextlib
 import email.parser
+import email.utils
 import email.policy
 import fcntl
 import hashlib
@@ -22,7 +23,7 @@ import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.1.0"  # the only place the version lives
+__version__ = "0.1.1"  # the only place the version lives
 
 QBIT = os.environ.get("QBIT_URL", "http://127.0.0.1:8080").rstrip("/")
 QBIT_USER = os.environ.get("QBIT_USER", "")
@@ -179,11 +180,12 @@ def session_user(cookie_header):
     return m[1] if hmac.compare_digest(m[3], sign(m[1], m[2], data)) else None
 
 
-# Download links carry their own short-lived signature, so they work where the session cookie isn't sent: iOS opens
-# them from the home-screen app in Safari's sheet, which doesn't share the app's cookies. A token only opens that one
-# torrent's downloads, for 1-2 hours, and dies with a password change like a session does.
+# Download links carry their own short-lived signature, so they work where the session cookie isn't sent: iOS hands
+# them from the home-screen app to the Safari app, which doesn't share the app's cookies. A token only opens that one
+# torrent's downloads, for about a day, and dies with a password change like a session does.
 def dl_token(user, h, data):
-    expiry = str((int(time.time()) // 3600 + 2) * 3600)  # whole hours, so a link doesn't change on every poll
+    # Whole hours, so a link doesn't change on every poll; a day, so Safari can still resume a download much later.
+    expiry = str((int(time.time()) // 3600 + 25) * 3600)
     return "%s.%s.%s" % (user, expiry, sign(user, "dl-%s-%s" % (h, expiry), data))
 
 
@@ -493,9 +495,16 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"error": "file not found on disk"})
 
     def send_file(self, p):
-        size = os.path.getsize(p)
+        st = os.stat(p)
+        size = st.st_size
+        # Validators: Safari only resumes a broken download when it can tell the file hasn't changed.
+        etag = '"%x-%x"' % (size, int(st.st_mtime))
+        modified = email.utils.formatdate(st.st_mtime, usegmt=True)
         start, end, code = 0, size - 1, 200
         m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+        if_range = self.headers.get("If-Range")
+        if if_range and if_range.strip() not in (etag, modified):
+            m = None  # the file changed since the client's copy: send all of it
         if m and (m[1] or m[2]):
             if m[1]:
                 start = int(m[1])
@@ -510,6 +519,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Accept-Ranges", "bytes")
+        self.send_header("ETag", etag)
+        self.send_header("Last-Modified", modified)
         self.send_header("Content-Disposition", disposition(os.path.basename(p)))
         if code == 206:
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
