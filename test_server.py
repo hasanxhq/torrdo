@@ -142,12 +142,6 @@ class T(unittest.TestCase):
         self.assertEqual(req("GET", "/dl/" + "d" * 40, headers=self.cookie)[0].status, 404)
         self.assertEqual(req("GET", "/dl/../../etc/passwd", headers=self.cookie)[0].status, 404)
 
-    def test_add_passes_multipart_through(self):
-        body = b'--X\r\nContent-Disposition: form-data; name="urls"\r\n\r\nmagnet:?xt=urn:btih:abc\r\n--X--\r\n'
-        hdr = {**self.cookie, "X-Torrdo": "1", "Content-Type": "multipart/form-data; boundary=X"}
-        self.assertEqual(req("POST", "/api/add", body, hdr)[0].status, 200)
-        self.assertEqual(posted[-1][:2], ("torrents/add", "multipart/form-data; boundary=X"))
-
     def test_list_has_kind_and_downloaded(self):
         body = json.loads(req("GET", "/api/torrents", headers=self.cookie)[1])
         self.assertEqual([(t["kind"], t["downloaded"]) for t in body], [("file", 10), ("folder", 6), ("file", 1)])
@@ -205,28 +199,59 @@ class T(unittest.TestCase):
         server.delete_user("dave")
         self.assertEqual(req("GET", "/api/me", headers=dave)[0].status, 401)
 
-    def test_add_is_tagged_with_the_user_and_rejects_client_tags(self):
-        hdr = {**self.cookie, "X-Torrdo": "1", "Content-Type": "multipart/form-data; boundary=X"}
-        body = b'--X\r\nContent-Disposition: form-data; name="urls"\r\n\r\nmagnet:?xt=urn:btih:abc\r\n--X--\r\n'
-        self.assertEqual(req("POST", "/api/add", body, hdr)[0].status, 200)
-        sent = posted[-1][2]
-        self.assertTrue(sent.startswith(b'--X\r\nContent-Disposition: form-data; name="tags"\r\n\r\ntorrdo-alice\r\n--X\r\n'))
-        self.assertTrue(sent.endswith(body))
-        ct = hdr["Content-Type"]
-        self.assertIsNone(server.tag_multipart(body, "multipart/form-data; notboundary=Y; boundary=Z", "t"))
-        self.assertIsNotNone(server.tag_multipart(body, 'multipart/form-data; boundary="X"', "t"))
-        self.assertIsNone(server.tag_multipart(b"preamble\r\n" + body, ct, "t"))  # no room for a hidden part
-        self.assertIsNone(server.tag_multipart(body, "text/plain; boundary=X", "t"))
-        spoof = body.replace(b"--X--", b'--X\r\nContent-Disposition: form-data; name="tags"\r\n\r\ntorrdo-bob\r\n--X--')
-        self.assertEqual(req("POST", "/api/add", spoof, hdr)[0].status, 400)
-        for header in [b'form-data; filename="x"; name="tags"', b"form-data; name='tags'", b'form-data; name = "tags"',
-                       b"form-data; name*=UTF-8''tags", b'FORM-DATA; NAME=TAGS', b'form-data;name=tags']:
-            part = b"--X\r\nContent-Disposition: " + header + b"\r\n\r\ntorrdo-bob\r\n--X--"
-            self.assertIsNone(server.tag_multipart(body.replace(b"--X--", part), hdr["Content-Type"], "t"), header)
-        for header in [b'form-data; name="tagsx"', b'form-data; name="torrents"; filename="tags"',
-                       b'form-data; name="torrents"; filename="tags.torrent"']:
-            part = b"--X\r\nContent-Disposition: " + header + b"\r\n\r\nok\r\n--X--"
-            self.assertIsNotNone(server.tag_multipart(body.replace(b"--X--", part), hdr["Content-Type"], "t"), header)
+    def add(self, body, ctype="multipart/form-data; boundary=X"):
+        n = len(posted)
+        r = req("POST", "/api/add", body, {**self.cookie, "X-Torrdo": "1", "Content-Type": ctype})[0]
+        sent = posted[-1] if len(posted) > n else None
+        return r.status, sent
+
+    @staticmethod
+    def parse(sent):
+        """What qBittorrent would see: [(name, filename, data)] from the forwarded form."""
+        import email.parser, email.policy
+        msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+            b"Content-Type: " + sent[1].encode() + b"\r\n\r\n" + sent[2])
+        return [(p.get_param("name", header="content-disposition"), p.get_filename(), p.get_payload(decode=True))
+                for p in msg.iter_parts()]
+
+    def test_add_rebuilds_the_form_with_the_users_tag(self):
+        torrent = bytes(range(256)) * 3 + b"\r\n--X\r\n"  # binary, even containing the client's boundary text
+        body = (b'--X\r\nContent-Disposition: form-data; name="urls"\r\n\r\nmagnet:?xt=urn:btih:abc\r\n'
+                b'--X\r\nContent-Disposition: form-data; name="torrents"; filename="a.torrent"\r\n'
+                b'Content-Type: application/x-bittorrent\r\n\r\n' + torrent.replace(b"--X", b"--Y") + b'\r\n'
+                b'--X\r\nContent-Disposition: form-data; name="savepath"\r\n\r\n/etc\r\n--X--\r\n')
+        status, sent = self.add(body)
+        self.assertEqual(status, 200)
+        self.assertEqual(sent[0], "torrents/add")
+        self.assertNotIn("boundary=X", sent[1])
+        self.assertEqual(self.parse(sent), [("urls", None, b"magnet:?xt=urn:btih:abc"),
+                                            ("torrents", "upload.torrent", torrent.replace(b"--X", b"--Y")),
+                                            ("tags", None, b"torrdo-alice")])  # savepath dropped
+
+    def test_client_tags_never_reach_qbittorrent(self):
+        urls = b'--X\r\nContent-Disposition: form-data; name="urls"\r\n\r\nmagnet:?xt=urn:btih:abc\r\n'
+        for header in [b'form-data; name="tags"', b'form-data; filename="x"; name="tags"', b"form-data; name='tags'",
+                       b'form-data; name = "tags"', b"form-data; name*=UTF-8''tags", b"form-data; name*=utf-8''%74ags",
+                       b'form-data;\r\n name="tags"', b'form-data; name*0="ta"; name*1="gs"', b'FORM-DATA; NAME=TAGS']:
+            body = urls + b"--X\r\nContent-Disposition: " + header + b"\r\n\r\ntorrdo-bob\r\n--X--\r\n"
+            status, sent = self.add(body)
+            if status == 200:
+                self.assertEqual([f for f in self.parse(sent) if f[0] == "tags"], [("tags", None, b"torrdo-alice")], header)
+                self.assertNotIn(b"torrdo-bob", sent[2], header)
+            else:
+                self.assertEqual(status, 400, header)
+        # duplicate boundary parameters and a preamble can't smuggle anything either
+        body = urls + b'--Y\r\nContent-Disposition: form-data; name="tags"\r\n\r\ntorrdo-bob\r\n--X--\r\n'
+        for ctype in ["multipart/form-data; boundary=X; boundary=Y", "multipart/form-data; boundary=Y; boundary=X"]:
+            status, sent = self.add(body, ctype)
+            if status == 200:  # the text may survive inside the urls value, but never as a field qBittorrent reads as tags
+                self.assertEqual([f for f in self.parse(sent) if f[0] == "tags"], [("tags", None, b"torrdo-alice")], ctype)
+                self.assertEqual([f[0] for f in self.parse(sent)], ["urls", "tags"], ctype)
+
+    def test_add_rejects_empty_or_wrong_forms(self):
+        self.assertEqual(self.add(b'--X\r\nContent-Disposition: form-data; name="urls"\r\n\r\n  \r\n--X--\r\n')[0], 400)
+        self.assertEqual(self.add(b"not a form", "multipart/form-data; boundary=X")[0], 400)
+        self.assertEqual(self.add(b"urls=x", "application/x-www-form-urlencoded")[0], 400)
 
     def test_users_file_stores_only_salted_hashes(self):
         with open(server.USERS_FILE) as f:

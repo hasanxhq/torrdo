@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """torrdo: a tiny qBittorrent front end that also serves finished downloads. Standard library only."""
-import email.message
+import email.parser
+import email.policy
 import hashlib
 import hmac
 import http.cookiejar
@@ -120,24 +121,40 @@ def check_login(user, password):
         return ok
 
 
-# Any part named "tags", however the header spells it (param order, quotes, spaces, RFC 2231 name*=), but not filename=.
-TAGS_PART = re.compile(rb"""(?im)^[ \t]*content-disposition[ \t]*:[^\r\n]*?(?<![a-z])name\*?[ \t]*=[ \t]*["']?"""
-                       rb"""(?:utf-8'[a-z-]*')?tags(?![a-z0-9_-])""")
+def build_add_form(body, ctype, tag):
+    """Rebuild an add request as a fresh multipart form: only the client's `urls` text and `torrents` files are kept,
+    plus the server's own `tags`. Returns (body, content_type), or None if nothing usable was sent.
 
-
-def tag_multipart(body, ctype, tag):
-    """Add a qBittorrent `tags` field to a multipart/form-data body, refusing one the client set itself."""
-    msg = email.message.Message()
-    msg["Content-Type"] = ctype
-    b = msg.get_param("boundary")  # proper header parsing: not fooled by e.g. notboundary=
-    if msg.get_content_type() != "multipart/form-data" or not isinstance(b, str) or not b:
+    Allow-listing beats trying to spot a client-sent `tags` field: whatever the client puts in its form (folded
+    headers, RFC 2231 names, duplicate boundaries), only fields built here reach qBittorrent."""
+    try:
+        msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+            b"Content-Type: " + ctype.encode("latin-1") + b"\r\n\r\n" + body)
+    except (UnicodeEncodeError, ValueError):
         return None
-    boundary = b"--" + b.encode()
-    # Browsers send no preamble; requiring the first delimiter up front lets the server's part go first, so it can't
-    # land in a preamble or epilogue that qBittorrent ignores.
-    if not body.startswith(boundary + b"\r\n") or TAGS_PART.search(body):
+    if msg.get_content_type() != "multipart/form-data" or not msg.is_multipart():
         return None
-    return boundary + b'\r\nContent-Disposition: form-data; name="tags"\r\n\r\n' + tag.encode() + b"\r\n" + body
+    fields = []
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        data = part.get_payload(decode=True) or b""
+        if name == "urls" and data.strip():
+            fields.append(("urls", None, data))
+        elif name == "torrents" and data:
+            fields.append(("torrents", "upload.torrent", data))
+    if not fields:
+        return None
+    fields.append(("tags", None, tag.encode()))
+    boundary = "torrdo-" + secrets.token_hex(16)
+    out = []
+    for name, filename, data in fields:
+        disposition = 'form-data; name="%s"' % name + ('; filename="%s"' % filename if filename else "")
+        out.append(b"--%s\r\nContent-Disposition: %s\r\n%s\r\n" % (
+            boundary.encode(), disposition.encode(),
+            b"Content-Type: application/x-bittorrent\r\n" if filename else b""))
+        out.append(data + b"\r\n")
+    out.append(b"--%s--\r\n" % boundary.encode())
+    return b"".join(out), "multipart/form-data; boundary=" + boundary
 
 
 # --- qBittorrent Web API client (the SID cookie lives in the jar) ---
@@ -263,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
             if not USER_RE.fullmatch(user) or not check_login(user, guess):
                 return self.reply(401, {"error": "Wrong username or password"})
             data, expiry = load_users(), str(int(time.time()) + SESSION_SECONDS)
+            if user not in data["users"]:  # deleted between the password check and now
+                return self.reply(401, {"error": "Wrong username or password"})
             cookie = "torrdo=%s.%s.%s; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (
                 user, expiry, sign(user, expiry, data), SESSION_SECONDS)
             return self.reply(200, {"ok": True, "user": user}, headers=[("Set-Cookie", cookie)])
@@ -298,10 +317,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, {"error": "expected multipart/form-data"})
             # The form uses qBittorrent's own field names (urls, torrents), so the body passes through, plus
             # the adder's tag, set here so nobody can file torrents under someone else's name.
-            body = tag_multipart(body, ctype, tag_for(user))
-            if body is None:
-                return self.reply(400, {"error": "bad form (or it set its own tags)"})
-            result = qbit("torrents/add", body, {"Content-Type": ctype})
+            form = build_add_form(body, ctype, tag_for(user))
+            if form is None:
+                return self.reply(400, {"error": "Nothing to add"})
+            result = qbit("torrents/add", form[0], {"Content-Type": form[1]})
             if result.strip() == b"Fails.":
                 return self.reply(400, {"error": "qBittorrent could not add that"})
             return self.reply(200, {"ok": True})
@@ -406,6 +425,8 @@ def cli(args):
     if args[:1] == ["users"] and len(args) == 1:
         print("\n".join(sorted(load_users()["users"])) or "(no users)")
     elif args[:1] in (["adduser"], ["passwd"]) and len(args) == 2:
+        if not USER_RE.fullmatch(args[1]):
+            sys.exit("usernames are 1-32 characters of a-z, 0-9, _ and -")
         exists = args[1] in load_users()["users"]
         if exists != (args[0] == "passwd"):
             sys.exit("%s: user %s" % (args[1], "already exists (use passwd)" if exists else "doesn't exist (use adduser)"))
