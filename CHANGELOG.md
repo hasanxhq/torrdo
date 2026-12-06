@@ -12,3 +12,7 @@
 - Redesigned app: cream and beige light theme, true-black dark theme, blue accents, All / Active / Done tabs.
 - User accounts: individual usernames and passwords (`server.py adduser|passwd|deluser|users`), replacing the
   single `TORRDO_PASSWORD`. Torrents are tagged with the user who added them, shown in a new **Mine** tab.
+- Admin and regular users. Regular users only see and manage their own torrents (enforced by the server); admins see
+  everything and manage people under **Users**. **Mine** is the default tab.
+- First-run setup page that creates the admin account, guarded by a one-time code printed to the server log.
+  `server.py admin|unadmin <name>` changes a role from the command line.

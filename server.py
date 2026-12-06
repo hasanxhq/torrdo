@@ -49,7 +49,11 @@ def tag_for(user):
     return "torrdo-" + user
 
 
-# --- users: {"secret": hex, "users": {name: {"salt": hex, "hash": hex}}}, re-read on each use so
+def is_mine(user, t):
+    return tag_for(user) in (x.strip() for x in (t.get("tags") or "").split(","))
+
+
+# --- users: {"secret": hex, "users": {name: {"salt": hex, "hash": hex, "admin": bool}}}, re-read on each use so
 # adduser/passwd/deluser take effect without a restart ---
 def load_users():
     try:
@@ -71,23 +75,78 @@ def hash_password(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), PBKDF2_ROUNDS).hex()
 
 
-def set_password(user, password):
+login_lock = threading.Lock()  # serialises password and setup-code guesses
+users_lock = threading.Lock()  # read-modify-write of users.json from request threads
+
+
+def set_password(user, password, admin=None):
+    """Create or update a user. admin=None keeps the user's current role (regular for a new user)."""
     if not USER_RE.fullmatch(user):
-        raise ValueError("usernames are 1-32 characters of a-z, 0-9, _ and -")
+        raise ValueError("Usernames are 1-32 characters of a-z, 0-9, _ and -")
     if len(password) < 8:
-        raise ValueError("passwords need at least 8 characters")
-    data = load_users()
-    data["secret"] = data.get("secret") or secrets.token_hex(32)
+        raise ValueError("Passwords need at least 8 characters")
     salt = secrets.token_hex(16)
-    data["users"][user] = {"salt": salt, "hash": hash_password(password, salt)}
-    save_users(data)
+    h = hash_password(password, salt)
+    with users_lock:
+        data = load_users()
+        data["secret"] = data.get("secret") or secrets.token_hex(32)
+        old = data["users"].get(user, {})
+        data["users"][user] = {"salt": salt, "hash": h, "admin": bool(old.get("admin") if admin is None else admin)}
+        save_users(data)
+
+
+def set_admin(user, admin):
+    with users_lock:
+        data = load_users()
+        if user not in data["users"]:
+            raise ValueError("no such user: " + user)
+        data["users"][user]["admin"] = admin
+        save_users(data)
+
+
+def is_admin(user):
+    return bool(load_users()["users"].get(user, {}).get("admin"))
 
 
 def delete_user(user):
-    data = load_users()
-    if data["users"].pop(user, None) is None:
-        raise ValueError("no such user: " + user)
-    save_users(data)
+    with users_lock:
+        data = load_users()
+        if data["users"].pop(user, None) is None:
+            raise ValueError("no such user: " + user)
+        save_users(data)
+
+
+# --- first run: while there are no users, the setup page creates the admin, guarded by a code printed to the log ---
+setup_code = None
+
+
+def setup_needed():
+    """True while no users exist; makes sure a setup code exists and has been printed."""
+    global setup_code
+    if load_users()["users"]:
+        return False
+    with users_lock:
+        if setup_code is None:
+            setup_code = secrets.token_hex(4)
+            print("torrdo setup code: %s  (enter it on the setup page to create the admin account)" % setup_code,
+                  file=sys.stderr, flush=True)
+    return True
+
+
+def run_setup(code, user, password):
+    """Create the first (admin) user. Returns None on success or (status, message)."""
+    global setup_code
+    with login_lock:  # same 1 s penalty as logins for wrong codes
+        if not setup_needed():
+            return 409, "Already set up"
+        if not isinstance(code, str) or not hmac.compare_digest(code.strip().lower(), setup_code):
+            time.sleep(1)
+            return 401, "Wrong setup code"
+        try:
+            set_password(user, password, admin=True)
+        except ValueError as e:
+            return 400, str(e)
+        setup_code = None
 
 
 def sign(user, expiry, data):
@@ -104,9 +163,6 @@ def session_user(cookie_header):
     if m[1] not in data["users"] or not data.get("secret"):
         return None
     return m[1] if hmac.compare_digest(m[3], sign(m[1], m[2], data)) else None
-
-
-login_lock = threading.Lock()
 
 
 def check_login(user, password):
@@ -221,6 +277,21 @@ class Handler(BaseHTTPRequestHandler):
         """The logged-in username, or None."""
         return session_user(self.headers.get("Cookie"))
 
+    def owned(self, user, h):
+        """The torrent with hash h if this user may see it (admins see all, users only their own), else None."""
+        found = torrents(h)
+        if found and (is_admin(user) or is_mine(user, found[0])):
+            return found[0]
+        return None
+
+    def session_reply(self, user):
+        data, expiry = load_users(), str(int(time.time()) + SESSION_SECONDS)
+        if user not in data["users"]:  # deleted between the password check and now
+            return self.reply(401, {"error": "Wrong username or password"})
+        cookie = "torrdo=%s.%s.%s; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (
+            user, expiry, sign(user, expiry, data), SESSION_SECONDS)
+        self.reply(200, {"ok": True, "user": user}, headers=[("Set-Cookie", cookie)])
+
     def handle_one_request(self):
         try:
             super().handle_one_request()
@@ -240,23 +311,36 @@ class Handler(BaseHTTPRequestHandler):
             name, ctype = STATIC[path]
             with open(os.path.join(STATIC_DIR, name), "rb") as f:
                 return self.reply(200, f.read(), ctype)
+        if path == "/api/setup":
+            return self.reply(200, {"needed": setup_needed()})
         user = self.authed()
         if not user:
             return self.reply(401, {"error": "login"})
+        admin = is_admin(user)
         if path == "/api/me":
-            return self.reply(200, {"user": user, "tag": tag_for(user)})
+            return self.reply(200, {"user": user, "tag": tag_for(user), "admin": admin})
+        if path == "/api/users":
+            if not admin:
+                return self.reply(403, {"error": "Admins only"})
+            users = load_users()["users"]
+            return self.reply(200, [{"user": u, "admin": bool(users[u].get("admin"))} for u in sorted(users)])
         if path == "/api/torrents":
             keep = ("hash", "name", "progress", "state", "size", "dlspeed", "eta", "added_on", "tags")
             return self.reply(200, [dict({k: t.get(k) for k in keep}, downloaded=t.get("completed", 0),
                                          kind="folder" if os.path.isdir(t.get("content_path") or "") else "file")
-                                    for t in torrents()])
+                                    for t in torrents() if admin or is_mine(user, t)])
         m = re.fullmatch(r"/api/files/([0-9a-f]{40}|[0-9a-f]{64})", path)
         if m:
+            if not self.owned(user, m[1]):
+                return self.reply(404, {"error": "no such torrent"})
             return self.reply(200, [{"index": f.get("index", i), "name": f["name"], "size": f["size"],
                                      "progress": f["progress"]} for i, f in enumerate(files(m[1]))])
         m = re.fullmatch(r"/dl/([0-9a-f]{40}|[0-9a-f]{64})(?:/(\d+))?", path)
         if m:
-            return self.download(m[1]) if m[2] is None else self.download_one(m[1], int(m[2]))
+            t = self.owned(user, m[1])
+            if not t:
+                return self.reply(404, {"error": "no such torrent"})
+            return self.download(t) if m[2] is None else self.download_one(t, int(m[2]))
         self.reply(404, {"error": "not found"})
 
     def do_POST(self):
@@ -268,37 +352,35 @@ class Handler(BaseHTTPRequestHandler):
         if length > MAX_BODY:
             return self.reply(413, {"error": "too large"})
         body = self.rfile.read(length)
+        try:
+            req = json.loads(body) if path != "/api/add" else {}
+        except ValueError:
+            req = {}
+        if not isinstance(req, dict):
+            req = {}
+        text = lambda k: req.get(k) if isinstance(req.get(k), str) else ""
+        name = text("username").strip().lower()  # iOS likes to capitalise the first letter
         if path == "/login":
-            try:
-                req = json.loads(body)
-                user, guess = req.get("username", ""), req.get("password", "")
-            except (ValueError, AttributeError):
-                user = guess = None
-            if not isinstance(user, str) or not isinstance(guess, str):
-                user = guess = ""
-            user = user.strip().lower()  # iOS likes to capitalise the first letter
-            if not USER_RE.fullmatch(user) or not check_login(user, guess):
+            if not USER_RE.fullmatch(name) or not check_login(name, text("password")):
                 return self.reply(401, {"error": "Wrong username or password"})
-            data, expiry = load_users(), str(int(time.time()) + SESSION_SECONDS)
-            if user not in data["users"]:  # deleted between the password check and now
-                return self.reply(401, {"error": "Wrong username or password"})
-            cookie = "torrdo=%s.%s.%s; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (
-                user, expiry, sign(user, expiry, data), SESSION_SECONDS)
-            return self.reply(200, {"ok": True, "user": user}, headers=[("Set-Cookie", cookie)])
+            return self.session_reply(name)
+        if path == "/setup":
+            err = run_setup(text("code"), name, text("password"))
+            return self.reply(err[0], {"error": err[1]}) if err else self.session_reply(name)
         if path == "/logout":
             cookie = "torrdo=; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
             return self.reply(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
         user = self.authed()
         if not user:
             return self.reply(401, {"error": "login"})
+        if path.startswith("/api/users"):
+            return self.manage_users(user, path, req, name, text("password"))
         if path in ("/api/pause", "/api/resume", "/api/delete"):
-            try:
-                req = json.loads(body)
-                h = req["hash"]
-            except (ValueError, KeyError, TypeError):
-                h = None
-            if not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", h):
+            h = text("hash")
+            if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", h):
                 return self.reply(400, {"error": "expected {\"hash\": ...}"})
+            if not self.owned(user, h):
+                return self.reply(404, {"error": "no such torrent"})
             if path == "/api/delete":
                 qbit_form("torrents/delete", hashes=h, deleteFiles="true" if req.get("deleteFiles") is True else "false")
             else:
@@ -326,11 +408,33 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         self.reply(404, {"error": "not found"})
 
-    def download(self, h):
-        found = torrents(h)
-        if not found:
-            return self.reply(404, {"error": "no such torrent"})
-        t = found[0]
+    def manage_users(self, me, path, req, name, password):
+        if not is_admin(me):
+            return self.reply(403, {"error": "Admins only"})
+        exists = name in load_users()["users"]
+        try:
+            if path == "/api/users":
+                if not USER_RE.fullmatch(name):
+                    raise ValueError("Usernames are 1-32 characters of a-z, 0-9, _ and -")
+                if exists:
+                    raise ValueError("%s already exists" % name)
+                set_password(name, password, admin=req.get("admin") is True)
+            elif path in ("/api/users/password", "/api/users/delete"):
+                if not exists:
+                    return self.reply(404, {"error": "No such user"})
+                if path == "/api/users/password":
+                    set_password(name, password)
+                elif name == me:
+                    raise ValueError("You can't delete yourself")
+                else:
+                    delete_user(name)
+            else:
+                return self.reply(404, {"error": "not found"})
+        except ValueError as e:
+            return self.reply(400, {"error": str(e)})
+        self.reply(200, {"ok": True})
+
+    def download(self, t):
         if t["progress"] < 1:
             return self.reply(409, {"error": "not finished yet"})
         p = t["content_path"]
@@ -340,12 +444,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_file(p)
         self.reply(404, {"error": "files not found on disk"})
 
-    def download_one(self, h, index):
-        found = torrents(h)
-        if not found:
-            return self.reply(404, {"error": "no such torrent"})
-        t = found[0]
-        f = next((f for i, f in enumerate(files(h)) if f.get("index", i) == index), None)
+    def download_one(self, t, index):
+        f = next((f for i, f in enumerate(files(t["hash"])) if f.get("index", i) == index), None)
         if f is None:
             return self.reply(404, {"error": "no such file"})
         if f["progress"] < 1:
@@ -420,10 +520,11 @@ def make_server(host=HOST, port=PORT):
 
 
 def cli(args):
-    """python3 server.py adduser|passwd <name>  /  deluser <name>  /  users"""
+    """python3 server.py adduser|passwd|deluser|admin|unadmin <name>  /  users"""
     import getpass
     if args[:1] == ["users"] and len(args) == 1:
-        print("\n".join(sorted(load_users()["users"])) or "(no users)")
+        users = load_users()["users"]
+        print("\n".join(u + (" (admin)" if users[u].get("admin") else "") for u in sorted(users)) or "(no users)")
     elif args[:1] in (["adduser"], ["passwd"]) and len(args) == 2:
         if not USER_RE.fullmatch(args[1]):
             sys.exit("usernames are 1-32 characters of a-z, 0-9, _ and -")
@@ -438,8 +539,11 @@ def cli(args):
     elif args[:1] == ["deluser"] and len(args) == 2:
         delete_user(args[1])
         print("deleted " + args[1])
+    elif args[:1] in (["admin"], ["unadmin"]) and len(args) == 2:
+        set_admin(args[1], args[0] == "admin")
+        print("%s is now %s" % (args[1], "an admin" if args[0] == "admin" else "a regular user"))
     else:
-        sys.exit("usage: server.py [adduser <name> | passwd <name> | deluser <name> | users]")
+        sys.exit("usage: server.py [adduser <name> | passwd <name> | deluser <name> | admin <name> | unadmin <name> | users]")
 
 
 if __name__ == "__main__" and len(sys.argv) > 1:
@@ -448,8 +552,7 @@ if __name__ == "__main__" and len(sys.argv) > 1:
     except ValueError as e:
         sys.exit(str(e))
 elif __name__ == "__main__":
-    if not load_users()["users"]:
-        sys.exit("No users yet: run `python3 server.py adduser <name>` first.")
     httpd = make_server()
+    setup_needed()  # prints the setup code on a fresh install
     print("torrdo on %s://%s:%d" % ("https" if TLS_CERT else "http", HOST, PORT), flush=True)
     httpd.serve_forever()

@@ -74,7 +74,7 @@ os.environ.update(TORRDO_USERS=os.path.join(tempfile.mkdtemp(), "users.json"), Q
                   QBIT_USER="admin", QBIT_PASS="qpass")
 import server  # noqa: E402  (reads env at import)
 
-server.set_password("alice", "correct horse")
+server.set_password("alice", "correct horse", admin=True)
 server.set_password("bob", "battery staple")
 
 app = server.make_server("127.0.0.1", 0)
@@ -150,7 +150,7 @@ class T(unittest.TestCase):
     def test_files_and_single_file_download(self):
         body = json.loads(req("GET", "/api/files/" + FOLDER, headers=self.cookie)[1])
         self.assertEqual([f["name"] for f in body][:2], ["Show/a.txt", "Show/Season 1/b.txt"])
-        self.assertEqual(json.loads(req("GET", "/api/files/" + "d" * 40, headers=self.cookie)[1]), [])
+        self.assertEqual(req("GET", "/api/files/" + "d" * 40, headers=self.cookie)[0].status, 404)
         r, data = req("GET", "/dl/%s/1" % FOLDER, headers={**self.cookie, "Range": "bytes=1-"})
         self.assertEqual((r.status, data), (206, b"bb"))
         self.assertEqual(req("GET", "/dl/%s/2" % FOLDER, headers=self.cookie)[0].status, 409)
@@ -181,7 +181,7 @@ class T(unittest.TestCase):
 
     def test_me_and_cookie_names_the_user(self):
         self.assertTrue(self.cookie["Cookie"].startswith("torrdo=alice."))
-        self.assertEqual(json.loads(req("GET", "/api/me", headers=self.cookie)[1]), {"user": "alice", "tag": "torrdo-alice"})
+        self.assertEqual(json.loads(req("GET", "/api/me", headers=self.cookie)[1]), {"user": "alice", "tag": "torrdo-alice", "admin": True})
 
     def test_cookie_cannot_be_moved_to_another_user(self):
         moved = {"Cookie": self.cookie["Cookie"].replace("torrdo=alice.", "torrdo=bob.")}
@@ -252,6 +252,73 @@ class T(unittest.TestCase):
         self.assertEqual(self.add(b'--X\r\nContent-Disposition: form-data; name="urls"\r\n\r\n  \r\n--X--\r\n')[0], 400)
         self.assertEqual(self.add(b"not a form", "multipart/form-data; boundary=X")[0], 400)
         self.assertEqual(self.add(b"urls=x", "application/x-www-form-urlencoded")[0], 400)
+
+    @staticmethod
+    def login(user, password):
+        r, _ = req("POST", "/login", json.dumps({"username": user, "password": password}), {"X-Torrdo": "1"})
+        return {"Cookie": r.getheader("Set-Cookie").split(";")[0], "X-Torrdo": "1"}
+
+    def test_regular_users_only_see_and_touch_their_own_torrents(self):
+        server.set_password("ab12", "their password")  # FILE is tagged torrdo-ab12
+        u = self.login("ab12", "their password")
+        self.assertEqual(json.loads(req("GET", "/api/me", headers=u)[1])["admin"], False)
+        self.assertEqual([t["hash"] for t in json.loads(req("GET", "/api/torrents", headers=u)[1])], [FILE])
+        self.assertEqual(req("GET", "/dl/" + FILE, headers=u)[0].status, 200)
+        for path in ["/dl/" + FOLDER, "/dl/%s/0" % FOLDER, "/api/files/" + FOLDER]:
+            self.assertEqual(req("GET", path, headers=u)[0].status, 404, path)
+        n = len(posted)
+        for op in ["pause", "resume", "delete"]:
+            self.assertEqual(req("POST", "/api/" + op, json.dumps({"hash": FOLDER}), u)[0].status, 404, op)
+        self.assertEqual(len(posted), n)  # nothing reached qBittorrent
+        self.assertEqual(req("POST", "/api/pause", json.dumps({"hash": FILE}), u)[0].status, 200)
+        self.assertEqual(req("GET", "/api/users", headers=u)[0].status, 403)
+        self.assertEqual(req("POST", "/api/users", '{"username":"x1","password":"12345678","admin":true}', u)[0].status, 403)
+        self.assertNotIn("x1", server.load_users()["users"])
+
+    def test_admin_manages_users(self):
+        a = {**self.cookie, "X-Torrdo": "1"}
+        post = lambda path, d: req("POST", path, json.dumps(d), a)[0].status
+        self.assertEqual(post("/api/users", {"username": " Frank", "password": "frank pass", "admin": "yes"}), 200)
+        users = json.loads(req("GET", "/api/users", headers=a)[1])
+        self.assertIn({"user": "frank", "admin": False}, users)  # only a real true makes an admin
+        self.assertEqual(post("/api/users", {"username": "frank", "password": "other pass"}), 400)  # exists
+        self.assertEqual(post("/api/users", {"username": "bad name", "password": "other pass"}), 400)
+        self.assertEqual(post("/api/users", {"username": "gina", "password": "short"}), 400)
+        f = self.login("frank", "frank pass")
+        self.assertEqual(post("/api/users/password", {"username": "frank", "password": "new frank pass"}), 200)
+        self.assertEqual(req("GET", "/api/me", headers=f)[0].status, 401)  # old session ended
+        self.assertEqual(post("/api/users/password", {"username": "nobody", "password": "whatever1"}), 404)
+        self.assertEqual(post("/api/users/delete", {"username": "alice"}), 400)  # not yourself
+        self.assertEqual(post("/api/users/delete", {"username": "frank"}), 200)
+        self.assertEqual(post("/api/users/delete", {"username": "frank"}), 404)
+        self.assertEqual(post("/api/users", {"username": "hank", "password": "hank pass", "admin": True}), 200)
+        self.assertTrue(server.is_admin("hank"))
+        server.delete_user("hank")
+
+    def test_first_run_setup(self):
+        old = server.USERS_FILE
+        server.USERS_FILE, server.setup_code = os.path.join(tempfile.mkdtemp(), "users.json"), None
+        try:
+            h = {"X-Torrdo": "1"}
+            self.assertEqual(json.loads(req("GET", "/api/setup")[1]), {"needed": True})
+            code = server.setup_code
+            setup = lambda c, u="Root", pw="root password": req("POST", "/setup", json.dumps(
+                {"code": c, "username": u, "password": pw}), h)
+            self.assertEqual(setup("wrong")[0].status, 401)
+            self.assertEqual(setup(None)[0].status, 401)
+            self.assertEqual(setup(code, pw="short")[0].status, 400)
+            self.assertEqual(setup(code, u="bad name")[0].status, 400)
+            self.assertEqual(req("POST", "/setup", json.dumps({"code": code, "username": "root",
+                                                               "password": "root password"}))[0].status, 403)
+            r, body = setup(code.upper())
+            self.assertEqual((r.status, json.loads(body)["user"]), (200, "root"))
+            root = {"Cookie": r.getheader("Set-Cookie").split(";")[0]}
+            self.assertEqual(json.loads(req("GET", "/api/me", headers=root)[1])["admin"], True)
+            self.assertEqual(json.loads(req("GET", "/api/setup")[1]), {"needed": False})
+            self.assertEqual(setup(code, u="evil")[0].status, 409)  # a used code can't make a second admin
+            self.assertEqual(list(server.load_users()["users"]), ["root"])
+        finally:
+            server.USERS_FILE = old
 
     def test_users_file_stores_only_salted_hashes(self):
         with open(server.USERS_FILE) as f:

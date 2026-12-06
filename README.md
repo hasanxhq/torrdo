@@ -8,11 +8,13 @@ next to qBittorrent and talks to it over localhost.
 
 ## How it works
 
+- **Roles:** an **admin** sees and manages every torrent and, under **Users**, adds people, resets their passwords
+  and removes them. A **regular user** only sees the torrents they added; the server refuses the rest.
 - **Users:** each person has their own username and password, stored as salted PBKDF2 hashes in `users.json` next to
   `server.py`. A login lasts 30 days, in an HttpOnly cookie. Wrong guesses are slowed to one per second. Changing a
   user's password or deleting them ends their sessions. **Log out** expires the cookie on that device only.
 - **Mine:** every torrent a user adds is tagged `torrdo-<username>` in qBittorrent, by the server (so nobody can add
-  under someone else's name). The **Mine** tab shows yours; everyone can still see and manage all torrents.
+  under someone else's name). **Mine** is the default tab; admins also get All, Active and Done.
 - **Add:** magnet links, `.torrent` URLs, or `.torrent` files picked from the Files app.
 - **Download:** a single file is sent straight from disk and can resume. A folder is zipped on the fly without
   compression, so there's no wait and no temp file, but iOS shows no progress bar for it and can't resume it.
@@ -39,14 +41,12 @@ Over SSH on the seedbox:
    PORT=<free port>
    ```
 
-5. Create a login for each person; it asks for the password (8+ characters):
+5. Nothing to do for logins yet: on its first start (step 7) torrdo prints a **setup code** to its log. Open the app,
+   enter the code and choose the admin's username and password; then add everyone else from **Users** in the app.
 
-   ```bash
-   python3 ~/torrdo/server.py adduser <name>
-   ```
-
-   Also: `passwd <name>` to change a password, `deluser <name>` to remove someone, `users` to list them. Changes
-   apply immediately, with no restart.
+   The same can be done over SSH, with changes applying immediately: `adduser <name>` (asks for the password, 8+
+   characters), `passwd <name>`, `deluser <name>`, `admin <name>` / `unadmin <name>` to change a role, and `users`
+   to list them, e.g. `python3 ~/torrdo/server.py admin <name>`.
 6. Pick how to serve it over HTTPS: **A** or **B** below.
 7. Run it as a user service. Create `~/.config/systemd/user/torrdo.service`:
 
@@ -69,7 +69,7 @@ Over SSH on the seedbox:
    systemctl --user daemon-reload && systemctl --user enable --now torrdo
    ```
 
-   See its logs with `journalctl --user -u torrdo -f`.
+   See its logs, including the first-run setup code, with `journalctl --user -u torrdo -f`.
 
 ### A. Ultra's own subdomain
 
