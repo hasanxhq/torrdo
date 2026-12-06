@@ -173,6 +173,8 @@ class T(unittest.TestCase):
         z = self.wait_zip(FOLDER)
         self.assertEqual(z["state"], "ready", z)
         self.assertEqual(json.loads(zipit(FOLDER)[1])["state"], "ready")  # asking again is harmless
+        zp = server.zip_paths(FOLDER)[0]
+        os.utime(zp, (1_000_000_000, 1_000_000_000))
         r, body = req("GET", "/dl/" + FOLDER, headers=self.cookie)
         self.assertEqual((r.status, int(r.getheader("Content-Length"))), (200, len(body)))
         self.assertIn("Show.zip", r.getheader("Content-Disposition"))
@@ -180,8 +182,10 @@ class T(unittest.TestCase):
         zf = zipfile.ZipFile(io.BytesIO(body))
         self.assertEqual(sorted(zf.namelist()), ["Show/Season 1/b.txt", "Show/a.txt"])
         self.assertEqual(zf.read("Show/a.txt"), b"aaa")
-        r, part = req("GET", "/dl/" + FOLDER, headers={**self.cookie, "Range": "bytes=10-"})
-        self.assertEqual((r.status, part), (206, body[10:]))  # resumable
+        etag = r.getheader("ETag")
+        r, part = req("GET", "/dl/" + FOLDER, headers={**self.cookie, "Range": "bytes=10-", "If-Range": etag})
+        self.assertEqual((r.status, part), (206, body[10:]))  # resumes: downloading doesn't change the ETag
+        self.assertEqual(os.path.getmtime(zp), 1_000_000_000)
         # the folder changes: the old zip is dropped and downloads fall back to the streamed zip
         extra = os.path.join(DATA, "Show", "new.txt")
         with open(extra, "wb") as f:
@@ -206,9 +210,9 @@ class T(unittest.TestCase):
             server.ZIP_SPARE = spare
         req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)  # retry after failure
         self.assertEqual(self.wait_zip(FOLDER)["state"], "ready")
-        zp = server.zip_paths(FOLDER)[0]
+        zp, manifest, _ = server.zip_paths(FOLDER)
         old = time.time() - server.ZIP_TTL - 60
-        os.utime(zp, (old, old))
+        os.utime(manifest, (old, old))
         server.sweep_zips()
         self.assertFalse(os.path.exists(zp))
         req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)

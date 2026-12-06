@@ -499,7 +499,9 @@ class Handler(BaseHTTPRequestHandler):
             zp = prepared_zip(t["hash"], p)
             if zp:
                 try:
-                    os.utime(zp)  # keeps it past the next sweep
+                    # Mark it used via the manifest: touching the zip itself would change its ETag and
+                    # Last-Modified, and Safari would then restart the download instead of resuming.
+                    os.utime(zip_paths(t["hash"])[1])
                     return self.send_file(zp, os.path.basename(p) + ".zip")
                 except FileNotFoundError:  # cleared just now: stream instead
                     pass
@@ -671,7 +673,8 @@ def start_zip(h, folder):
     with zip_lock:
         job = zip_jobs.get(h)
         if job and job["state"] in ("queued", "building"):
-            job.pop("cancel", None)  # removed and re-added before the worker got to it: build after all
+            if job["state"] == "queued":
+                job.pop("cancel", None)  # removed and re-added before the worker got to it: build after all
             return public(job)
         zip_jobs[h] = {"state": "queued", "done": 0, "total": 0}
         zip_queue.put((h, folder))
@@ -708,6 +711,11 @@ def zip_loop():
                 zip_jobs.pop(h, None)
                 remove_zip(h)
         except Exception as e:  # report every failure on the card; keep the worker alive
+            with zip_lock:
+                if zip_jobs.get(h, {}).get("cancel"):  # torrent removed (maybe with its files) mid-build
+                    zip_jobs.pop(h, None)
+                    remove_zip(h)
+                    continue
             remove_zip(h)
             if isinstance(e, OSError) and e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
                 msg = "Not enough disk space on the server"
@@ -808,8 +816,8 @@ def sweep_zips():
             h = n.split(".")[0]
             if h in busy:
                 continue
-            try:
-                old = n.endswith(".zip") and now - os.path.getmtime(os.path.join(ZIP_DIR, n)) > ZIP_TTL
+            try:  # last download time lives on the manifest (see Handler.download)
+                old = n.endswith(".json") and now - os.path.getmtime(os.path.join(ZIP_DIR, n)) > ZIP_TTL
             except OSError:
                 continue
             if n.endswith(".part") or old:
