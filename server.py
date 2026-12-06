@@ -37,6 +37,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/icon.png": ("icon.png", "image/png"),
+    "/dltest.html": ("dltest.html", "text/html; charset=utf-8"),  # spike: in-app downloader test
 }
 SESSION_SECONDS = 30 * 24 * 3600
 MAX_BODY = 10 * 1024 * 1024

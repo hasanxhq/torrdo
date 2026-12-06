@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>torrdo download test</title>
+<style>
+  :root { color-scheme: light dark; --bg: #F4EEE2; --card: #FBF8F1; --border: #E4D9C5; --text: #2B2620;
+    --muted: #6B6151; --accent: #2F64D6; --on-accent: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #000; --card: #121212; --border: #232323; --text: #F3EFE8;
+    --muted: #A8A091; --accent: #5A8DF0; --on-accent: #000; } }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 -apple-system, system-ui, sans-serif;
+    padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+  h1 { font: 28px Georgia, serif; margin: 0 0 4px; }
+  p { color: var(--muted); margin: 0 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  select, button { font: inherit; min-height: 44px; border-radius: 10px; width: 100%; margin-top: 8px; }
+  select { background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 0 10px; }
+  button { background: var(--accent); color: var(--on-accent); border: 0; font-weight: 600; }
+  button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--border); }
+  button:disabled { opacity: .45; }
+  progress { width: 100%; height: 10px; margin-top: 12px; }
+  #stats { font-variant-numeric: tabular-nums; margin-top: 6px; }
+  #log { font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; margin: 0; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<h1>Download test</h1>
+<p>Downloads a finished file into this app's storage in pieces, then hands it to the Share sheet. <a href="./">Back to torrdo</a></p>
+
+<div class="card">
+  <label for="pick">Finished file</label>
+  <select id="pick"><option>Loading…</option></select>
+  <button id="start" disabled>Download into the app</button>
+  <button id="stop" class="secondary" disabled>Stop</button>
+  <progress id="bar" max="1" value="0"></progress>
+  <div id="stats">Not started</div>
+</div>
+
+<div class="card">
+  <button id="share" disabled>Share / Save to Files</button>
+  <button id="clear" class="secondary">Delete stored test files</button>
+</div>
+
+<div class="card"><pre id="log" aria-live="polite"></pre></div>
+
+<script>
+// Spike: can iOS hold a multi-GB download in the origin-private file system (OPFS), and can the Share sheet save
+// it to Files without loading it into memory? Everything heavy runs in a worker with a sync access handle.
+const $ = id => document.getElementById(id);
+const t0 = performance.now();
+const log = msg => { $("log").textContent += ((performance.now() - t0) / 1000).toFixed(1) + "s  " + msg + "\n"; };
+const gb = n => (n / 2 ** 30).toFixed(2) + " GB";
+const mb = n => (n / 2 ** 20).toFixed(1) + " MB";
+let torrents = [], worker = null, ready = null;
+
+const WORKER = `
+let stop = false;
+onmessage = async ({ data }) => {
+  if (data.stop) { stop = true; return; }
+  const { url, name, chunk, parallel } = data;
+  try {
+    const head = await fetch(url, { headers: { Range: "bytes=0-0" } });
+    const total = Number((head.headers.get("Content-Range") || "").split("/")[1]);
+    await head.arrayBuffer();
+    if (!total) throw new Error("no Content-Range (status " + head.status + ")");
+    const root = await navigator.storage.getDirectory();
+    const fh = await root.getFileHandle(name, { create: true });
+    const h = await fh.createSyncAccessHandle();
+    h.truncate(total);  // claim the space up front: a quota error shows now, not at 90%
+    const n = Math.ceil(total / chunk);
+    let next = 0, done = 0, bytes = 0;
+    postMessage({ total, chunks: n });
+    async function lane() {
+      while (!stop && next < n) {
+        const i = next++, start = i * chunk, end = Math.min(total, start + chunk) - 1;
+        for (let tries = 1; ; tries++) {
+          try {
+            const r = await fetch(url, { headers: { Range: "bytes=" + start + "-" + end } });
+            if (r.status !== 206) throw new Error("status " + r.status);
+            const buf = new Uint8Array(await r.arrayBuffer());
+            if (buf.length !== end - start + 1) throw new Error("short read " + buf.length);
+            h.write(buf, { at: start });
+            break;
+          } catch (e) {
+            if (tries >= 4 || stop) throw e;
+            postMessage({ note: "chunk " + i + " retry " + tries + ": " + e.message });
+            await new Promise(r => setTimeout(r, 1000 * tries));
+          }
+        }
+        done++; bytes += end - start + 1;
+        postMessage({ progress: bytes, done });
+      }
+    }
+    await Promise.all(Array.from({ length: parallel }, lane));
+    h.flush(); h.close();
+    postMessage(stop ? { stopped: bytes } : { finished: total });
+  } catch (e) {
+    postMessage({ error: e.name + ": " + e.message });
+  }
+};`;
+
+async function storage() {
+  if (!navigator.storage || !navigator.storage.getDirectory) { log("OPFS: NOT supported here"); return; }
+  const est = await navigator.storage.estimate();
+  log("storage: using " + gb(est.usage || 0) + " of quota " + gb(est.quota || 0));
+  if (navigator.storage.persisted) log("persisted: " + await navigator.storage.persisted());
+}
+
+async function load() {
+  log("standalone (home screen app): " + !!navigator.standalone);
+  log("navigator.share: " + !!navigator.share + ", canShare: " + !!navigator.canShare);
+  await storage();
+  const r = await fetch("api/torrents", { headers: { "X-Torrdo": "1" } });
+  if (!r.ok) { log("api/torrents: " + r.status + " (log in to torrdo first)"); return; }
+  torrents = (await r.json()).filter(t => t.progress >= 1 && t.kind === "file").sort((a, b) => a.size - b.size);
+  $("pick").replaceChildren(...torrents.map((t, i) => {
+    const o = document.createElement("option");
+    o.value = i; o.textContent = gb(t.size) + " · " + t.name;
+    return o;
+  }));
+  $("start").disabled = !torrents.length;
+  log(torrents.length + " finished single-file torrents");
+}
+
+$("start").onclick = () => {
+  const t = torrents[$("pick").value];
+  const name = "test-" + t.hash.slice(0, 8);
+  ready = null; $("share").disabled = true; $("start").disabled = true; $("stop").disabled = false;
+  const started = performance.now();
+  let total = 0, last = { at: started, bytes: 0 }, rate = 0;
+  worker = new Worker(URL.createObjectURL(new Blob([WORKER], { type: "text/javascript" })));
+  worker.onmessage = async ({ data }) => {
+    if (data.total) { total = data.total; $("bar").max = total; log("size " + gb(total) + ", " + data.chunks + " chunks"); }
+    if (data.note) log(data.note);
+    if (data.progress) {
+      $("bar").value = data.progress;
+      const now = performance.now();
+      if (now - last.at > 1000) { rate = (data.progress - last.bytes) / ((now - last.at) / 1000); last = { at: now, bytes: data.progress }; }
+      $("stats").textContent = gb(data.progress) + " / " + gb(total) + " · " + mb(rate) + "/s";
+    }
+    if (data.error || data.stopped != null || data.finished) {
+      worker.terminate(); worker = null; $("start").disabled = false; $("stop").disabled = true;
+    }
+    if (data.error) log("FAILED: " + data.error);
+    if (data.stopped != null) log("stopped at " + gb(data.stopped));
+    if (data.finished) {
+      const secs = (performance.now() - started) / 1000;
+      log("done: " + gb(data.finished) + " in " + secs.toFixed(0) + "s (" + mb(data.finished / secs) + "/s average)");
+      const root = await navigator.storage.getDirectory();
+      const stored = await (await root.getFileHandle(name)).getFile();
+      log("stored file size matches: " + (stored.size === total));
+      // Share under the torrent's real file name; a File wrapping the stored one stays disk-backed.
+      ready = new File([stored], t.name, { type: "application/octet-stream" });
+      const ok = !navigator.canShare || navigator.canShare({ files: [ready] });
+      log("canShare this file: " + ok);
+      $("share").disabled = !ok;
+      await storage();
+    }
+  };
+  // A blob worker has no page URL to resolve against, so give it an absolute one.
+  worker.postMessage({ url: new URL("dl/" + t.hash + "?t=" + encodeURIComponent(t.token), location.href).href, name, chunk: 8 * 2 ** 20, parallel: 4 });
+  log("started " + t.name + " (4 connections, 8 MB pieces)");
+};
+
+$("stop").onclick = () => { if (worker) worker.postMessage({ stop: true }); };
+
+$("share").onclick = async () => {
+  log("opening Share sheet…");
+  try {
+    await navigator.share({ files: [ready] });
+    log("share finished (saved or sent)");
+  } catch (e) {
+    log("share: " + e.name + ": " + e.message);
+  }
+};
+
+$("clear").onclick = async () => {
+  const root = await navigator.storage.getDirectory();
+  for await (const [name] of root.entries()) if (name.startsWith("test-")) { await root.removeEntry(name); log("deleted " + name); }
+  ready = null; $("share").disabled = true;
+  await storage();
+};
+
+// Does the download keep going when the app is in the background or the screen is locked?
+document.addEventListener("visibilitychange", () => log("app " + document.visibilityState + " at " + $("stats").textContent));
+
+load().catch(e => log("error: " + e.message));
+</script>
+</body>
+</html>

@@ -408,6 +408,7 @@
     </div>
     <div class="header-right">
       <span class="text-secondary" id="whoami"></span>
+      <a class="btn-text hidden" id="dltestLink" href="dltest.html">Test</a>
       <button type="button" class="btn-text hidden" id="usersBtn">Users</button>
       <button type="button" class="btn-text" id="logoutBtn">Log out</button>
     </div>
@@ -555,6 +556,7 @@ function allowedTabs() {
 
 function applyRoleUI() {
   $("usersBtn").classList.toggle("hidden", !ui.admin);
+  $("dltestLink").classList.toggle("hidden", !ui.admin);
   const showTabs = ui.admin && ui.view === "torrents";
   $("tabBar").classList.toggle("hidden", !showTabs);
   if (!allowedTabs().includes(ui.tab)) setTab("mine");
