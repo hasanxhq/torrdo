@@ -567,7 +567,7 @@ def cli(args):
         pw = getpass.getpass("Password for %s: " % args[1])
         if pw != getpass.getpass("Again: "):
             sys.exit("passwords don't match")
-        set_password(args[1], pw)
+        set_password(args[1], pw, exists=args[0] == "passwd")  # re-checked under the lock
         print("saved %s in %s" % (args[1], USERS_FILE))
     elif args[:1] == ["deluser"] and len(args) == 2:
         delete_user(args[1])
