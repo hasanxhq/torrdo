@@ -684,7 +684,12 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"error": "file not found on disk"})
 
     def send_file(self, p, name=None):
-        st = os.stat(p)
+        # Open first: a prepared zip cleared after this still sends in full from the open file.
+        with open(p, "rb") as f:
+            return self.send_open_file(f, name or os.path.basename(p))
+
+    def send_open_file(self, f, name):
+        st = os.fstat(f.fileno())
         size = st.st_size
         # Validators: Safari only resumes a broken download when it can tell the file hasn't changed.
         etag = '"%x-%x"' % (size, int(st.st_mtime))
@@ -712,20 +717,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("ETag", etag)
         self.send_header("Last-Modified", modified)
-        self.send_header("Content-Disposition", disposition(name or os.path.basename(p)))
+        self.send_header("Content-Disposition", disposition(name))
         if code == 206:
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
         self.end_headers()
-        with open(p, "rb") as f:
-            f.seek(start)
-            left = total
-            while left > 0:
-                chunk = f.read(min(CHUNK, left))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                self._bytes_sent += len(chunk)
-                left -= len(chunk)
+        f.seek(start)
+        left = total
+        while left > 0:
+            chunk = f.read(min(CHUNK, left))
+            if not chunk:
+                break
+            self.wfile.write(chunk)
+            self._bytes_sent += len(chunk)
+            left -= len(chunk)
 
     def send_zip(self, folder):
         # Streamed and uncompressed (media is already compressed): no temp file, but no size, so no
@@ -871,28 +875,27 @@ def zip_loop():
         try:
             build_zip(h, folder)
             with zip_lock:
-                zip_jobs.pop(h, None)
+                if zip_jobs.pop(h, {}).get("cancel"):  # removed right after it finished
+                    remove_zip(h)
         except ZipCancelled:
             with zip_lock:
                 zip_jobs.pop(h, None)
                 remove_zip(h)
         except Exception as e:  # report every failure on the card; keep the worker alive
-            with zip_lock:
-                if zip_jobs.get(h, {}).get("cancel"):  # torrent removed (maybe with its files) mid-build
-                    zip_jobs.pop(h, None)
-                    remove_zip(h)
-                    continue
-            remove_zip(h)
             if isinstance(e, OSError) and e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
                 msg = "Not enough disk space on the server"
             else:
-                msg = str(e) if isinstance(e, ZipSpaceError) else "Couldn't build the zip: %s" % e
-            log.info("zip %s failed: %s", h, e)
-            with zip_lock:
+                msg = str(e) if isinstance(e, ZipError) else "Couldn't build the zip: %s" % e
+            with zip_lock:  # one block, so a removal arriving now can't be overwritten by "failed"
+                remove_zip(h)
+                if zip_jobs.get(h, {}).get("cancel"):  # torrent removed (maybe with its files) mid-build
+                    zip_jobs.pop(h, None)
+                    continue
                 zip_jobs[h] = {"state": "failed", "done": 0, "total": 0, "error": msg}
+            log.info("zip %s failed: %s", h, e)
 
 
-class ZipSpaceError(Exception):
+class ZipError(Exception):
     pass
 
 
@@ -907,11 +910,13 @@ def build_zip(h, folder):
         check_cancel()
     os.makedirs(ZIP_DIR, exist_ok=True)
     sweep_zips()
+    if not os.path.isdir(folder):
+        raise ZipError("The folder is no longer on the server")
     entries = folder_files(folder)
     sig = folder_signature(entries)
     total = sig[1]
     if shutil.disk_usage(ZIP_DIR).free < total + ZIP_SPARE:
-        raise ZipSpaceError("Not enough disk space on the server")
+        raise ZipError("Not enough disk space on the server")
     zp, manifest, part = zip_paths(h)
     with zip_lock:
         check_cancel()

@@ -1242,8 +1242,8 @@ async function loadZipStorage() {
     if (gen !== sessionGen) return;
     $("zipStorage").textContent = info.count
       ? info.count + (info.count === 1 ? " zip using " : " zips using ") + size(info.bytes) + " on the server"
-      : "None on the server";
-    $("clearZipsBtn").disabled = !info.count && !info.bytes;
+      : info.bytes ? size(info.bytes) + " being prepared" : "None on the server";
+    $("clearZipsBtn").disabled = !info.count;  // builds in progress are never cleared
   } catch (e) {
     if (gen !== sessionGen || e.message === "login") return;
     $("zipStorage").textContent = e.message;
