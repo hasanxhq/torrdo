@@ -40,6 +40,7 @@
 
 <div class="card">
   <button id="share" disabled>Share / Save to Files</button>
+  <button id="shareRaw" class="secondary" disabled>Share the stored file as is</button>
   <button id="clear" class="secondary">Delete stored test files</button>
 </div>
 
@@ -53,7 +54,7 @@ const t0 = performance.now();
 const log = msg => { $("log").textContent += ((performance.now() - t0) / 1000).toFixed(1) + "s  " + msg + "\n"; };
 const gb = n => (n / 2 ** 30).toFixed(2) + " GB";
 const mb = n => (n / 2 ** 20).toFixed(1) + " MB";
-let torrents = [], worker = null, ready = null;
+let torrents = [], worker = null, ready = null, raw = null;
 
 const WORKER = `
 let stop = false;
@@ -127,7 +128,7 @@ async function load() {
 $("start").onclick = () => {
   const t = torrents[$("pick").value];
   const name = "test-" + t.hash.slice(0, 8);
-  ready = null; $("share").disabled = true; $("start").disabled = true; $("stop").disabled = false;
+  ready = raw = null; $("share").disabled = $("shareRaw").disabled = true; $("start").disabled = true; $("stop").disabled = false;
   const started = performance.now();
   let total = 0, last = { at: started, bytes: 0 }, rate = 0;
   worker = new Worker(URL.createObjectURL(new Blob([WORKER], { type: "text/javascript" })));
@@ -153,6 +154,8 @@ $("start").onclick = () => {
       log("stored file size matches: " + (stored.size === total));
       // Share under the torrent's real file name; a File wrapping the stored one stays disk-backed.
       ready = new File([stored], t.name, { type: "application/octet-stream" });
+      raw = stored;  // the OPFS file itself: test-<hash> name, no type, no wrapper
+      $("shareRaw").disabled = false;
       const ok = !navigator.canShare || navigator.canShare({ files: [ready] });
       log("canShare this file: " + ok);
       $("share").disabled = !ok;
@@ -166,20 +169,23 @@ $("start").onclick = () => {
 
 $("stop").onclick = () => { if (worker) worker.postMessage({ stop: true }); };
 
-$("share").onclick = async () => {
-  log("opening Share sheet…");
+$("share").onclick = () => share(ready, "named copy");
+$("shareRaw").onclick = () => share(raw, "stored file as is");
+
+async function share(file, what) {
+  log("opening Share sheet with the " + what + " (" + gb(file.size) + ")…");
   try {
-    await navigator.share({ files: [ready] });
+    await navigator.share({ files: [file] });
     log("share finished (saved or sent)");
   } catch (e) {
     log("share: " + e.name + ": " + e.message);
   }
-};
+}
 
 $("clear").onclick = async () => {
   const root = await navigator.storage.getDirectory();
   for await (const [name] of root.entries()) if (name.startsWith("test-")) { await root.removeEntry(name); log("deleted " + name); }
-  ready = null; $("share").disabled = true;
+  ready = raw = null; $("share").disabled = $("shareRaw").disabled = true;
   await storage();
 };
 
