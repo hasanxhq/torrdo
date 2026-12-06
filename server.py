@@ -180,9 +180,9 @@ def session_user(cookie_header):
     return m[1] if hmac.compare_digest(m[3], sign(m[1], m[2], data)) else None
 
 
-# Download links carry their own short-lived signature, so they work where the session cookie isn't sent: iOS opens
-# them from the home-screen app in Safari's sheet, which doesn't share the app's cookies. A token only opens that one
-# torrent's downloads, for 1-2 hours, and dies with a password change like a session does.
+# Download links carry their own short-lived signature, so they work where the session cookie isn't sent: iOS hands
+# them from the home-screen app to the Safari app, which doesn't share the app's cookies. A token only opens that one
+# torrent's downloads, for about a day, and dies with a password change like a session does.
 def dl_token(user, h, data):
     # Whole hours, so a link doesn't change on every poll; a day, so Safari can still resume a download much later.
     expiry = str((int(time.time()) // 3600 + 25) * 3600)
