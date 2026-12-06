@@ -17,7 +17,7 @@ python3 test_server.py
 ```
 
 The suite takes about a second, so run all of it before every commit. CI (`.github/workflows/ci.yml`) runs it on
-Python 3.9 and the latest 3.x.
+Python 3.8 and the latest 3.x.
 
 ## Version
 
