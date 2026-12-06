@@ -290,7 +290,9 @@
     gap: 14px;
   }
   .login-card input[type="text"],
-  .login-card input[type="password"] {
+  .login-card input[type="password"],
+  .users-panel input[type="text"],
+  .users-panel input[type="password"] {
     font: inherit;
     font-size: 16px;
     padding: 12px 14px;
@@ -322,9 +324,71 @@
   .toast.show { opacity: 1; }
   .hidden { display: none !important; }
   #fileInput { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .users-panel { display: flex; flex-direction: column; gap: 12px; }
+  .user-row-name { font-weight: 600; word-break: break-word; }
+  .user-badges { font-size: 14px; color: var(--text-secondary); font-weight: 400; }
+  .user-admin-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    margin-left: 6px;
+  }
+  .user-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  .user-actions button { font-size: 15px; font-weight: 600; padding: 8px 4px; }
+  .user-reset-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%; }
+  .user-reset-row input[type="password"] {
+    flex: 1;
+    min-width: 140px;
+    font: inherit;
+    font-size: 16px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+  }
+  .add-user-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+  }
+  .add-user-form h2 { margin: 0; font-size: 17px; font-weight: 600; }
+  .add-user-form input[type="text"],
+  .add-user-form input[type="password"] {
+    font: inherit;
+    font-size: 16px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+  }
+  .admin-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 15px; }
+  .admin-check input { width: 20px; height: 20px; }
 </style>
 </head>
 <body>
+
+<div id="setup" class="login-wrap hidden">
+  <form class="login-card" id="setupForm">
+    <h1 class="title">torrdo</h1>
+    <p class="text-secondary">Create the admin account. The setup code is in the server&apos;s log.</p>
+    <input type="text" id="setupCode" placeholder="Setup code" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="Setup code" required>
+    <input type="text" id="setupUser" placeholder="Username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="Username" required>
+    <input type="password" id="setupPw" placeholder="Password" autocomplete="new-password" aria-label="Password" required>
+    <input type="password" id="setupPw2" placeholder="Confirm password" autocomplete="new-password" aria-label="Confirm password" required>
+    <button type="submit" class="btn-primary">Create admin</button>
+    <p class="danger hidden" id="setupMsg" role="alert"></p>
+  </form>
+</div>
 
 <div id="login" class="login-wrap hidden">
   <form class="login-card" id="loginForm">
@@ -344,6 +408,7 @@
     </div>
     <div class="header-right">
       <span class="text-secondary" id="whoami"></span>
+      <button type="button" class="btn-text hidden" id="usersBtn">Users</button>
       <button type="button" class="btn-text" id="logoutBtn">Log out</button>
     </div>
   </header>
@@ -355,15 +420,28 @@
     <input type="file" id="fileInput" multiple>
   </form>
 
-  <div class="seg" role="tablist" aria-label="Filter torrents">
-    <button type="button" role="tab" data-tab="all" aria-selected="true">All</button>
+  <div class="seg" id="tabBar" role="tablist" aria-label="Filter torrents">
+    <button type="button" role="tab" data-tab="mine" aria-selected="true">Mine</button>
+    <button type="button" role="tab" data-tab="all" aria-selected="false">All</button>
     <button type="button" role="tab" data-tab="active" aria-selected="false">Active</button>
     <button type="button" role="tab" data-tab="done" aria-selected="false">Done</button>
-    <button type="button" role="tab" data-tab="mine" aria-selected="false">Mine</button>
   </div>
 
   <p class="empty hidden" id="emptyState"></p>
   <ul class="cards" id="list"></ul>
+
+  <section id="usersPanel" class="users-panel hidden" aria-label="User management">
+    <button type="button" class="btn-text" id="usersBackBtn">Back</button>
+    <p class="danger hidden" id="usersErr" role="alert"></p>
+    <ul class="cards" id="usersList"></ul>
+    <form id="addUserForm" class="add-user-form">
+      <h2>Add user</h2>
+      <input type="text" id="newUserName" placeholder="Username" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="New username" required>
+      <input type="password" id="newUserPw" placeholder="Password" autocomplete="new-password" aria-label="New password" required>
+      <label class="admin-check"><input type="checkbox" id="newUserAdmin"> Admin</label>
+      <button type="submit" class="btn-primary">Add</button>
+    </form>
+  </section>
 </main>
 
 <div class="toast" id="toast" aria-live="polite"></div>
@@ -373,18 +451,26 @@ const $ = id => document.getElementById(id);
 const PAUSED = new Set(["pausedDL", "pausedUP", "stoppedDL", "stoppedUP"]);
 const ERRORS = new Set(["error", "missingFiles"]);
 const TAB_KEY = "torrdo-tab";
-const TABS = ["all", "active", "done", "mine"];
+const TABS = ["mine", "all", "active", "done"];
+const storedTab = localStorage.getItem(TAB_KEY);
 // The server tags every torrent a user adds with that user's tag (from api/me); "Mine" filters on it.
 const isMine = t => !!ui.tag && (t.tags || "").split(",").some(tag => tag.trim() === ui.tag);
 
 const ui = {
-  tab: TABS.includes(localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : "all",
+  tab: TABS.includes(storedTab) ? storedTab : "mine",
   expanded: new Set(),
   confirming: null,
   files: {},
   filesLoading: new Set(),
   tag: null,
+  admin: false,
+  me: null,
+  view: "torrents",
+  usersConfirming: null,
+  usersResetting: null,
 };
+
+let usersCache = [];
 
 let torrentsCache = [];
 let toastTimer;
@@ -392,14 +478,108 @@ let sessionGen = 0;
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "X-Torrdo": "1", ...opts.headers } });
-  if (r.status === 401 && path !== "login") { showApp(false); throw new Error("login"); }
+  if (r.status === 401 && path !== "login" && path !== "setup") {
+    sessionGen++;
+    resetSessionState();
+    void enterUnauthed();
+    throw new Error("login");
+  }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r;
 }
 
+function resetSessionState() {
+  ui.expanded.clear();
+  ui.confirming = null;
+  ui.files = {};
+  ui.filesLoading.clear();
+  ui.tag = null;
+  ui.admin = false;
+  ui.me = null;
+  ui.view = "torrents";
+  ui.usersConfirming = null;
+  ui.usersResetting = null;
+  usersCache = [];
+  $("whoami").textContent = "";
+  torrentsCache = [];
+}
+
 function showApp(authed) {
-  $("login").classList.toggle("hidden", authed);
   $("app").classList.toggle("hidden", !authed);
+  if (authed) {
+    $("setup").classList.add("hidden");
+    $("login").classList.add("hidden");
+  }
+}
+
+async function enterUnauthed() {
+  const gen = sessionGen;
+  $("loginMsg").classList.add("hidden");
+  $("setupMsg").classList.add("hidden");
+  try {
+    const r = await fetch("api/setup", { headers: { "X-Torrdo": "1" } });
+    if (gen !== sessionGen) return;
+    if (r.ok) {
+      const data = await r.json();
+      if (data.needed) {
+        $("app").classList.add("hidden");
+        $("login").classList.add("hidden");
+        $("setup").classList.remove("hidden");
+        return;
+      }
+    }
+  } catch (_) { /* fall through to login */ }
+  if (gen !== sessionGen) return;
+  $("setup").classList.add("hidden");
+  $("login").classList.remove("hidden");
+  $("app").classList.add("hidden");
+}
+
+function allowedTabs() {
+  return ui.admin ? TABS : ["mine"];
+}
+
+function applyRoleUI() {
+  $("usersBtn").classList.toggle("hidden", !ui.admin);
+  const showTabs = ui.admin && ui.view === "torrents";
+  $("tabBar").classList.toggle("hidden", !showTabs);
+  if (!allowedTabs().includes(ui.tab)) setTab("mine");
+  else syncTabButtons();
+  updateTorrentsViewVisibility();
+}
+
+function updateTorrentsViewVisibility() {
+  const torrents = ui.view === "torrents";
+  $("addForm").classList.toggle("hidden", !torrents);
+  $("list").classList.toggle("hidden", !torrents);
+  $("usersPanel").classList.toggle("hidden", torrents);
+  if (!torrents) $("emptyState").classList.add("hidden");
+}
+
+function syncTabButtons() {
+  document.querySelectorAll(".seg button").forEach(btn => {
+    const on = btn.dataset.tab === ui.tab;
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  });
+}
+
+function openUsersPanel() {
+  ui.view = "users";
+  ui.usersConfirming = null;
+  ui.usersResetting = null;
+  $("usersErr").classList.add("hidden");
+  $("usersErr").textContent = "";
+  applyRoleUI();
+  void loadUsersPanel();
+}
+
+function closeUsersPanel() {
+  ui.view = "torrents";
+  ui.usersConfirming = null;
+  ui.usersResetting = null;
+  $("usersErr").classList.add("hidden");
+  applyRoleUI();
+  renderList();
 }
 
 function toast(msg) {
@@ -521,7 +701,10 @@ function filterTab(list) {
 function emptyMessage() {
   if (ui.tab === "active") return "Nothing downloading";
   if (ui.tab === "done") return "No finished torrents yet";
-  if (ui.tab === "mine") return "Torrents you add show up here";
+  if (ui.tab === "mine") {
+    if (!ui.admin) return "Nothing here yet. Add a magnet link or a .torrent file above.";
+    return "Torrents you add show up here";
+  }
   return "Paste a magnet link to start";
 }
 
@@ -552,12 +735,10 @@ function metaRight(t) {
 }
 
 function setTab(tab) {
+  if (!allowedTabs().includes(tab)) tab = "mine";
   ui.tab = tab;
   localStorage.setItem(TAB_KEY, tab);
-  document.querySelectorAll(".seg button").forEach(btn => {
-    const on = btn.dataset.tab === tab;
-    btn.setAttribute("aria-selected", on ? "true" : "false");
-  });
+  syncTabButtons();
   renderList();
 }
 
@@ -761,6 +942,7 @@ function buildCard(t) {
 }
 
 function renderList() {
+  if (ui.view !== "torrents") return;
   const sorted = [...torrentsCache].sort((a, b) => (b.added_on || 0) - (a.added_on || 0));
   updateStats(sorted);
   const filtered = filterTab(sorted);
@@ -776,6 +958,172 @@ function renderList() {
   list.replaceChildren(...filtered.map(buildCard));
 }
 
+function showUsersErr(msg) {
+  const el = $("usersErr");
+  if (!msg) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  el.textContent = msg;
+  el.classList.remove("hidden");
+}
+
+function buildUserRow(u) {
+  const card = document.createElement("li");
+  card.className = "card";
+
+  const nameRow = document.createElement("div");
+  nameRow.className = "user-row-name";
+  nameRow.append(document.createTextNode(u.user));
+  const badges = document.createElement("span");
+  badges.className = "user-badges";
+  if (u.admin) {
+    const ab = document.createElement("span");
+    ab.className = "user-admin-badge";
+    ab.textContent = "Admin";
+    badges.append(ab);
+  }
+  if (ui.me && u.user === ui.me) {
+    badges.append(document.createTextNode(" (you)"));
+  }
+  nameRow.append(badges);
+  card.append(nameRow);
+
+  const actions = document.createElement("div");
+  actions.className = "user-actions";
+
+  const resetBtn = document.createElement("button");
+  resetBtn.type = "button";
+  resetBtn.className = "btn-text";
+  resetBtn.textContent = ui.usersResetting === u.user ? "Cancel" : "Reset password";
+  resetBtn.addEventListener("click", () => {
+    ui.usersResetting = ui.usersResetting === u.user ? null : u.user;
+    renderUsersList();
+  });
+  actions.append(resetBtn);
+
+  const self = ui.me && u.user === ui.me;
+  if (!self) {
+    const remBtn = document.createElement("button");
+    remBtn.type = "button";
+    remBtn.className = "btn-text btn-danger-text";
+    remBtn.textContent = "Remove";
+    remBtn.addEventListener("click", () => {
+      ui.usersConfirming = u.user;
+      renderUsersList();
+    });
+    actions.append(remBtn);
+  }
+  card.append(actions);
+
+  if (ui.usersResetting === u.user) {
+    const row = document.createElement("div");
+    row.className = "user-reset-row";
+    const inp = document.createElement("input");
+    inp.type = "password";
+    inp.autocomplete = "new-password";
+    inp.setAttribute("aria-label", "New password for " + u.user);
+    inp.placeholder = "New password";
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn-primary";
+    save.textContent = "Save";
+    save.addEventListener("click", () => void resetUserPassword(u.user, inp.value, inp));
+    row.append(inp, save);
+    card.append(row);
+  }
+
+  if (ui.usersConfirming === u.user) {
+    const box = document.createElement("div");
+    box.className = "confirm-box";
+    const q = document.createElement("p");
+    q.textContent = "Remove this user? Their torrents will stay.";
+    const btns = document.createElement("div");
+    btns.className = "confirm-btns";
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "btn-text btn-danger-text";
+    yes.textContent = "Remove user";
+    yes.addEventListener("click", () => void deleteUser(u.user));
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn-text";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => {
+      ui.usersConfirming = null;
+      renderUsersList();
+    });
+    btns.append(yes, cancel);
+    box.append(q, btns);
+    card.append(box);
+  }
+
+  return card;
+}
+
+function renderUsersList() {
+  if (ui.view !== "users") return;
+  $("usersList").replaceChildren(...usersCache.map(buildUserRow));
+}
+
+async function loadUsersPanel() {
+  const gen = sessionGen;
+  showUsersErr("");
+  try {
+    const r = await api("api/users");
+    if (gen !== sessionGen) return;
+    usersCache = await r.json();
+    if (gen !== sessionGen) return;
+    renderUsersList();
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message === "login") return;
+    showUsersErr(e.message);
+  }
+}
+
+async function resetUserPassword(username, password, inputEl) {
+  if (password.length < 8) {
+    toast("Password must be at least 8 characters");
+    return;
+  }
+  const gen = sessionGen;
+  try {
+    await api("api/users/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    if (gen !== sessionGen) return;
+    toast("Password updated");
+    ui.usersResetting = null;
+    if (inputEl) inputEl.value = "";
+    await loadUsersPanel();
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+  }
+}
+
+async function deleteUser(username) {
+  const gen = sessionGen;
+  try {
+    await api("api/users/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username }),
+    });
+    if (gen !== sessionGen) return;
+    toast("User removed");
+    ui.usersConfirming = null;
+    await loadUsersPanel();
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+  }
+}
+
 async function refresh() {
   const gen = sessionGen;
   try {
@@ -783,13 +1131,17 @@ async function refresh() {
       const me = await (await api("api/me")).json();
       if (gen !== sessionGen) return;
       ui.tag = me.tag;
+      ui.admin = !!me.admin;
+      ui.me = me.user;
       $("whoami").textContent = me.user;
+      applyRoleUI();
     }
     const r = await api("api/torrents");
     if (gen !== sessionGen) return;
     showApp(true);
     torrentsCache = await r.json();
-    renderList();
+    if (ui.view === "torrents") renderList();
+    else updateStats([...torrentsCache].sort((a, b) => (b.added_on || 0) - (a.added_on || 0)));
   } catch (e) {
     if (gen !== sessionGen) return;
     if (e.message !== "login") toast(e.message);
@@ -806,17 +1158,67 @@ async function addTorrents(fd, clear) {
   await refresh();
 }
 
+$("setupForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const msg = $("setupMsg");
+  msg.classList.add("hidden");
+  msg.textContent = "";
+  const password = $("setupPw").value;
+  const password2 = $("setupPw2").value;
+  if (password.length < 8) {
+    msg.textContent = "Password must be at least 8 characters";
+    msg.classList.remove("hidden");
+    return;
+  }
+  if (password !== password2) {
+    msg.textContent = "Passwords do not match";
+    msg.classList.remove("hidden");
+    return;
+  }
+  const gen = sessionGen;
+  try {
+    await api("setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: $("setupCode").value,
+        username: $("setupUser").value,
+        password,
+      }),
+    });
+    if (gen !== sessionGen) return;
+    $("setupPw").value = "";
+    $("setupPw2").value = "";
+    ui.tag = null;
+    ui.admin = false;
+    ui.me = null;
+    await refresh();
+  } catch (err) {
+    if (gen !== sessionGen) return;
+    if (err.message === "login") return;
+    msg.textContent = err.message;
+    msg.classList.remove("hidden");
+  }
+});
+
 $("loginForm").addEventListener("submit", async e => {
   e.preventDefault();
   const msg = $("loginMsg");
   msg.classList.add("hidden");
   msg.textContent = "";
+  const gen = sessionGen;
   try {
     await api("login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("username").value, password: $("pw").value }) });
+    if (gen !== sessionGen) return;
     $("pw").value = "";
-    ui.tag = null;  // whoever logged in now, fetch their user again (a 401 can bring us here without Log out)
+    ui.tag = null;
+    ui.admin = false;
+    ui.me = null;
+    ui.view = "torrents";
     await refresh();
   } catch (err) {
+    if (gen !== sessionGen) return;
+    if (err.message === "login") return;
     msg.textContent = err.message;
     msg.classList.remove("hidden");
   }
@@ -859,20 +1261,50 @@ $("logoutBtn").addEventListener("click", async () => {
   try {
     await api("logout", { method: "POST" });
   } catch (_) { /* still show login */ }
-  ui.expanded.clear();
-  ui.confirming = null;
-  ui.files = {};
-  ui.filesLoading.clear();
-  ui.tag = null;
-  $("whoami").textContent = "";
-  torrentsCache = [];
+  resetSessionState();
   showApp(false);
+  void enterUnauthed();
+});
+
+$("usersBtn").addEventListener("click", () => openUsersPanel());
+$("usersBackBtn").addEventListener("click", () => closeUsersPanel());
+
+$("addUserForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  showUsersErr("");
+  const password = $("newUserPw").value;
+  if (password.length < 8) {
+    showUsersErr("Password must be at least 8 characters");
+    return;
+  }
+  const gen = sessionGen;
+  try {
+    await api("api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: $("newUserName").value,
+        password,
+        admin: $("newUserAdmin").checked,
+      }),
+    });
+    if (gen !== sessionGen) return;
+    toast("User added");
+    $("newUserName").value = "";
+    $("newUserPw").value = "";
+    $("newUserAdmin").checked = false;
+    await loadUsersPanel();
+  } catch (err) {
+    if (gen !== sessionGen) return;
+    if (err.message === "login") return;
+    showUsersErr(err.message);
+  }
 });
 
 document.querySelectorAll(".seg button").forEach(btn => {
   btn.addEventListener("click", () => setTab(btn.dataset.tab));
 });
-setTab(ui.tab);
+syncTabButtons();
 
 refresh();
 setInterval(() => {
