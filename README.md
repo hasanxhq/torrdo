@@ -17,8 +17,10 @@ finished files straight from qBittorrent's download folder.
 - **Mine:** every torrent a user adds is tagged `torrdo-<username>` in qBittorrent, by the server (so nobody can add
   under someone else's name). **Mine** is the default tab; admins also get All, Active and Done.
 - **Add:** magnet links, `.torrent` URLs, or `.torrent` files picked from the Files app.
-- **Download:** a single file is sent straight from disk and can resume. A folder is zipped on the fly without
-  compression, so there's no wait and no temp file, but iOS shows no progress bar for it and can't resume it.
+- **Download:** a single file is sent straight from disk and can resume. A folder is first zipped on the server
+  (**Prepare zip**, no compression, with progress on the card), then saved like a file, with a size and resume.
+  Prepared zips live in `zips/` next to `server.py` (or `TORRDO_ZIPS`), take as much disk as the folder, and are
+  deleted after a day without downloads or when the torrent is removed; admins can clear them all at once.
   **Files** lists a finished folder's contents so each file can be saved on its own, with resume.
 - **Manage:** pause or resume a torrent, or remove it, either keeping its files on the seedbox or deleting them.
   Works with qBittorrent 4.x and 5.x.
@@ -191,6 +193,12 @@ When the certificate renews, convert it again and run `systemctl --user restart 
 
 Open the address in Safari, then tap Share → **Add to Home Screen**. The home-screen app keeps its own cookies, so you
 log in once inside it.
+
+## Logs
+
+torr.do writes `<ISO time> <LEVEL> <message>` to stderr, which systemd sends to the journal (`journalctl --user -u torrdo -f`,
+or `sudo journalctl -u torrdo -f` for a system service). Set `LOG_LEVEL=debug` in `.env` (`info` by default) to also log
+static files, the 3 s torrent poll, and every qBittorrent API call. Passwords, cookies, and download tokens are never logged.
 
 ## Test
 

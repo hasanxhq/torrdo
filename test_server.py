@@ -2,9 +2,13 @@
 import http.client
 import io
 import json
+import logging
 import os
+import socket
+import struct
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -70,8 +74,8 @@ class FakeQbit(BaseHTTPRequestHandler):
 
 qb = ThreadingHTTPServer(("127.0.0.1", 0), FakeQbit)
 threading.Thread(target=qb.serve_forever, daemon=True).start()
-os.environ.update(TORRDO_USERS=os.path.join(tempfile.mkdtemp(), "users.json"), QBIT_URL="http://127.0.0.1:%d" % qb.server_port,
-                  QBIT_USER="admin", QBIT_PASS="qpass")
+os.environ.update(TORRDO_ZIPS=tempfile.mkdtemp(), TORRDO_USERS=os.path.join(tempfile.mkdtemp(), "users.json"), QBIT_URL="http://127.0.0.1:%d" % qb.server_port,
+                  QBIT_USER="admin", QBIT_PASS="qpass", LOG_LEVEL="CRITICAL")
 import server  # noqa: E402  (reads env at import)
 
 server.set_password("alice", "correct horse", admin=True)
@@ -128,6 +132,15 @@ class T(unittest.TestCase):
         r, body = req("GET", "/dl/" + FILE, headers={**self.cookie, "Range": "bytes=-3"})
         self.assertEqual(body, b"789")
         self.assertEqual(req("GET", "/dl/" + FILE, headers={**self.cookie, "Range": "bytes=20-"})[0].status, 416)
+        # resuming: validators are sent, and If-Range only honours the Range while the file is unchanged
+        r, _ = req("GET", "/dl/" + FILE, headers=self.cookie)
+        etag, modified = r.getheader("ETag"), r.getheader("Last-Modified")
+        self.assertTrue(etag and modified)
+        for v in (etag, modified):
+            r, body = req("GET", "/dl/" + FILE, headers={**self.cookie, "Range": "bytes=4-", "If-Range": v})
+            self.assertEqual((r.status, body), (206, b"456789"))
+        r, body = req("GET", "/dl/" + FILE, headers={**self.cookie, "Range": "bytes=4-", "If-Range": '"old"'})
+        self.assertEqual((r.status, body), (200, b"0123456789"))
 
     def test_download_links_work_without_the_cookie(self):
         t = {x["hash"]: x["token"] for x in json.loads(req("GET", "/api/torrents", headers=self.cookie)[1])}
@@ -139,6 +152,116 @@ class T(unittest.TestCase):
         user, expiry, sig = t[FILE].split(".")
         self.assertEqual(req("GET", "/dl/%s?t=%s" % (FILE, ".".join([user, str(int(expiry) + 3600), sig])))[0].status, 401)
         self.assertEqual(req("GET", "/dl/%s?t=bob.%s.%s" % (FILE, expiry, sig))[0].status, 401)
+
+    def wait_zip(self, h, want=("ready", "failed")):
+        import time
+        for _ in range(100):
+            z = {t["hash"]: t["zip"] for t in json.loads(req("GET", "/api/torrents", headers=self.cookie)[1])}[h]
+            if z["state"] in want:
+                return z
+            time.sleep(0.05)
+        self.fail("zip never reached %s: %s" % (want, z))
+
+    def test_prepared_zip(self):
+        hdr = {**self.cookie, "X-Torrdo": "1"}
+        zipit = lambda h: req("POST", "/api/zip", json.dumps({"hash": h}), hdr)
+        listing = {t["hash"]: t["zip"] for t in json.loads(req("GET", "/api/torrents", headers=self.cookie)[1])}
+        self.assertEqual((listing[FILE], listing[PARTIAL]), (None, None))
+        self.assertEqual(listing[FOLDER]["state"], "none")
+        self.assertEqual(zipit(FILE)[0].status, 409)
+        self.assertEqual(zipit(PARTIAL)[0].status, 409)
+        self.assertEqual(zipit("d" * 40)[0].status, 404)
+        r, body = zipit(FOLDER)
+        self.assertEqual(r.status, 200)
+        self.assertIn(json.loads(body)["state"], ("queued", "building", "ready"))
+        z = self.wait_zip(FOLDER)
+        self.assertEqual(z["state"], "ready", z)
+        self.assertEqual(json.loads(zipit(FOLDER)[1])["state"], "ready")  # asking again is harmless
+        zp = server.zip_paths(FOLDER)[0]
+        os.utime(zp, (1_000_000_000, 1_000_000_000))
+        r, body = req("GET", "/dl/" + FOLDER, headers=self.cookie)
+        self.assertEqual((r.status, int(r.getheader("Content-Length"))), (200, len(body)))
+        self.assertIn("Show.zip", r.getheader("Content-Disposition"))
+        self.assertTrue(r.getheader("ETag"))
+        zf = zipfile.ZipFile(io.BytesIO(body))
+        self.assertEqual(sorted(zf.namelist()), ["Show/Season 1/b.txt", "Show/a.txt"])
+        self.assertEqual(zf.read("Show/a.txt"), b"aaa")
+        etag = r.getheader("ETag")
+        r, part = req("GET", "/dl/" + FOLDER, headers={**self.cookie, "Range": "bytes=10-", "If-Range": etag})
+        self.assertEqual((r.status, part), (206, body[10:]))  # resumes: downloading doesn't change the ETag
+        self.assertEqual(os.path.getmtime(zp), 1_000_000_000)
+        # the folder changes: the old zip is dropped and downloads fall back to the streamed zip
+        extra = os.path.join(DATA, "Show", "new.txt")
+        with open(extra, "wb") as f:
+            f.write(b"new")
+        try:
+            r, body = req("GET", "/dl/" + FOLDER, headers=self.cookie)
+            self.assertEqual((r.status, r.getheader("Content-Length")), (200, None))
+            self.assertIn("Show/new.txt", zipfile.ZipFile(io.BytesIO(body)).namelist())
+            self.assertEqual(self.wait_zip(FOLDER, ("none",))["state"], "none")
+        finally:
+            os.unlink(extra)
+
+    def test_prepared_zip_failure_expiry_and_removal(self):
+        import time
+        hdr = {**self.cookie, "X-Torrdo": "1"}
+        spare, server.ZIP_SPARE = server.ZIP_SPARE, 1 << 62
+        try:
+            req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)
+            z = self.wait_zip(FOLDER)
+            self.assertEqual((z["state"], z["error"]), ("failed", "Not enough disk space on the server"))
+        finally:
+            server.ZIP_SPARE = spare
+        req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)  # retry after failure
+        self.assertEqual(self.wait_zip(FOLDER)["state"], "ready")
+        zp, manifest, _ = server.zip_paths(FOLDER)
+        old = time.time() - server.ZIP_TTL - 60
+        os.utime(manifest, (old, old))
+        server.sweep_zips()
+        self.assertFalse(os.path.exists(zp))
+        req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)
+        self.assertEqual(self.wait_zip(FOLDER)["state"], "ready")
+        self.assertEqual(req("POST", "/api/delete", json.dumps({"hash": FOLDER}), hdr)[0].status, 200)
+        self.assertFalse(any(os.path.exists(p) for p in server.zip_paths(FOLDER)))
+        # removing a torrent while its zip is building cancels the build and leaves nothing behind
+        gate = threading.Event()
+        real = server.folder_signature
+        server.folder_signature = lambda e: (gate.wait(5), real(e))[1]
+        try:
+            req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)
+            self.assertEqual(req("POST", "/api/delete", json.dumps({"hash": FOLDER}), hdr)[0].status, 200)
+        finally:
+            gate.set()
+            server.folder_signature = real
+        self.assertEqual(self.wait_zip(FOLDER, ("none",))["state"], "none")
+        self.assertFalse(any(os.path.exists(p) for p in server.zip_paths(FOLDER)))
+        # a regular user can't prepare someone else's folder; a leftover .part is swept
+        server.set_password("ab12", "their password")
+        u = self.login("ab12", "their password")
+        self.assertEqual(req("POST", "/api/zip", json.dumps({"hash": FOLDER}), u)[0].status, 404)
+        os.makedirs(server.ZIP_DIR, exist_ok=True)
+        part = server.zip_paths("e" * 40)[2]
+        open(part, "wb").close()
+        server.sweep_zips()
+        self.assertFalse(os.path.exists(part))
+
+    def test_admin_clears_prepared_zips(self):
+        hdr = {**self.cookie, "X-Torrdo": "1"}
+        req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)
+        self.assertEqual(self.wait_zip(FOLDER)["state"], "ready")
+        info = json.loads(req("GET", "/api/zips", headers=self.cookie)[1])
+        self.assertEqual(info["count"], 1)
+        self.assertGreater(info["bytes"], 0)
+        server.set_password("zed", "zed password")
+        r, _ = req("POST", "/login", '{"username":"zed","password":"zed password"}', {"X-Torrdo": "1"})
+        zed = {"Cookie": r.getheader("Set-Cookie").split(";")[0], "X-Torrdo": "1"}
+        self.assertEqual(req("GET", "/api/zips", headers=zed)[0].status, 403)
+        self.assertEqual(req("POST", "/api/zips/clear", "", zed)[0].status, 403)
+        server.delete_user("zed")
+        r, body = req("POST", "/api/zips/clear", "", hdr)
+        self.assertEqual((r.status, json.loads(body)["freed"]), (200, info["bytes"]))
+        self.assertEqual(json.loads(req("GET", "/api/zips", headers=self.cookie)[1]), {"count": 0, "bytes": 0})
+        self.assertEqual(self.wait_zip(FOLDER, ("none",))["state"], "none")
 
     def test_folder_zip(self):
         r, body = req("GET", "/dl/" + FOLDER, headers=self.cookie)
@@ -353,6 +476,167 @@ class T(unittest.TestCase):
             server.set_password("Bad Name", "long enough")
         with self.assertRaises(ValueError):
             server.set_password("erin", "short")
+
+    @staticmethod
+    def wait_logs(cm, pred, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while not pred(cm.output) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    def test_log_level_parsing_and_config(self):
+        self.assertEqual(server.parse_log_level(None), logging.INFO)
+        self.assertEqual(server.parse_log_level(""), logging.INFO)
+        self.assertEqual(server.parse_log_level("bogus"), logging.INFO)
+        self.assertEqual(server.parse_log_level(" debug "), logging.DEBUG)
+        self.assertEqual(server.parse_log_level("warning"), logging.WARNING)
+        try:
+            server.configure_logging("debug")
+            self.assertTrue(server.log.isEnabledFor(logging.DEBUG))
+            server.configure_logging("invalid-level")
+            self.assertEqual(logging.getLogger().level, logging.INFO)
+            self.assertFalse(server.log.isEnabledFor(logging.DEBUG))
+        finally:
+            server.configure_logging("CRITICAL")
+
+    def test_logging_access_redacts_tokens_and_logs_range(self):
+        tokens = {x["hash"]: x["token"] for x in json.loads(req("GET", "/api/torrents", headers=self.cookie)[1])}
+        tok = tokens[FILE]
+        with self.assertLogs(server.log, level="INFO") as cm:
+            r, _ = req("GET", "/dl/%s?foo=1&t=%s&foot=2" % (FILE, tok))
+            self.assertEqual(r.status, 200)
+            etag = r.getheader("ETag")
+            r2, _ = req("GET", "/dl/" + FILE, headers={**self.cookie, "Range": "bytes=2-5", "If-Range": etag})
+            self.assertEqual(r2.status, 206)
+            self.wait_logs(cm, lambda out: len(out) >= 2)
+        joined = "\n".join(cm.output)
+        self.assertNotIn(tok, joined)
+        self.assertIn("user=alice GET /dl/%s?foo=1&t=<redacted>&foot=2 status=200 bytes=10 ms=" % FILE, cm.output[0])
+        self.assertIn("user=alice GET /dl/%s status=206 bytes=4 ms=" % FILE, cm.output[1])
+        self.assertIn("range=bytes=2-5 if-range=present", cm.output[1])
+
+    def test_logging_static_and_poll_are_debug_only(self):
+        with self.assertLogs(server.log, level="INFO") as cm:
+            self.assertEqual(req("GET", "/")[0].status, 200)
+            self.assertEqual(req("GET", "/icon.png")[0].status, 200)
+            self.assertEqual(req("GET", "/api/torrents", headers=self.cookie)[0].status, 200)
+            self.assertEqual(req("GET", "/api/me", headers=self.cookie)[0].status, 200)
+            self.wait_logs(cm, lambda out: any("/api/me" in l for l in out))
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn("GET /api/me status=200", cm.output[0])
+
+        with self.assertLogs(server.log, level="DEBUG") as cm:
+            self.assertEqual(req("GET", "/")[0].status, 200)
+            self.assertEqual(req("GET", "/api/torrents", headers=self.cookie)[0].status, 200)
+            self.wait_logs(cm, lambda out: any("GET /api/torrents" in l for l in out))
+        joined = "\n".join(cm.output)
+        self.assertIn("DEBUG:torrdo:user=- GET / status=200", joined)
+        self.assertIn("DEBUG:torrdo:qbit torrents/info status=200 ms=", joined)
+        self.assertIn("DEBUG:torrdo:user=alice GET /api/torrents status=200", joined)
+
+    def test_logging_aborted_download(self):
+        big_hash = "e" * 40
+        big_size = 32 * 1024 * 1024
+        big_path = os.path.join(DATA, "big.bin")
+        with open(big_path, "wb") as f:
+            f.truncate(big_size)
+        TORRENTS.append({
+            "hash": big_hash, "name": "big.bin", "progress": 1, "completed": big_size,
+            "save_path": DATA, "tags": "torrdo-alice", "content_path": big_path,
+        })
+        try:
+            with self.assertLogs(server.log, level="INFO") as cm:
+                s = socket.create_connection(("127.0.0.1", app.server_port), timeout=10)
+                try:
+                    s.sendall(("GET /dl/%s HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: %s\r\n\r\n"
+                               % (big_hash, self.cookie["Cookie"])).encode())
+                    self.assertIn(b"200 OK", s.recv(4096))
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                finally:
+                    s.close()
+                self.wait_logs(cm, lambda out: any("aborted" in l for l in out))
+            line = next((l for l in cm.output if "aborted" in l), "")
+            self.assertIn("user=alice GET /dl/" + big_hash, line)
+            self.assertRegex(line, r"bytes=\d+/%d aborted" % big_size)
+        finally:
+            TORRENTS.pop()
+            os.unlink(big_path)
+
+    def test_logging_auth_and_no_passwords(self):
+        old = server.USERS_FILE, server.setup_code
+        server.USERS_FILE, server.setup_code = os.path.join(tempfile.mkdtemp(), "users.json"), None
+        try:
+            with self.assertLogs(server.log, level="DEBUG") as cm:
+                self.assertEqual(req("GET", "/api/setup")[0].status, 200)
+                code = server.setup_code
+                h = {"X-Torrdo": "1"}
+                self.assertEqual(req("POST", "/setup", json.dumps({
+                    "code": "badcode1", "username": "root", "password": "root-secret-pw",
+                }), h)[0].status, 401)
+                r, _ = req("POST", "/setup", json.dumps({
+                    "code": code, "username": "root", "password": "root-secret-pw",
+                }), h)
+                self.assertEqual(r.status, 200)
+                root_cookie = {"Cookie": r.getheader("Set-Cookie").split(";")[0], "X-Torrdo": "1"}
+                self.assertEqual(req("POST", "/api/users", json.dumps({
+                    "username": "erin", "password": "erin-secret-pw",
+                }), root_cookie)[0].status, 200)
+                self.assertEqual(req("POST", "/login", json.dumps({
+                    "username": "erin", "password": "wrong-secret-pw",
+                }), h)[0].status, 401)
+                r2, _ = req("POST", "/login", json.dumps({
+                    "username": "erin", "password": "erin-secret-pw",
+                }), h)
+                self.assertEqual(r2.status, 200)
+                erin_cookie = {"Cookie": r2.getheader("Set-Cookie").split(";")[0], "X-Torrdo": "1"}
+                self.assertEqual(req("POST", "/logout", "", erin_cookie)[0].status, 200)
+                self.wait_logs(cm, lambda out: any("POST /logout" in l for l in out))
+            joined = "\n".join(cm.output)
+            self.assertIn("WARNING:torrdo:torr.do setup code: " + code, joined)
+            self.assertIn("INFO:torrdo:setup failed: wrong code", joined)
+            self.assertIn("INFO:torrdo:setup ok user=root", joined)
+            self.assertIn("INFO:torrdo:login failed user=erin", joined)
+            self.assertIn("INFO:torrdo:login ok user=erin", joined)
+            self.assertIn("INFO:torrdo:logout user=erin", joined)
+            for secret in ("badcode1", "root-secret-pw", "erin-secret-pw", "wrong-secret-pw", "qpass", "torrdo="):
+                self.assertNotIn(secret, joined)
+        finally:
+            server.USERS_FILE, server.setup_code = old
+
+    def test_logging_zips_and_qbit_errors(self):
+        hdr = {**self.cookie, "X-Torrdo": "1"}
+        with self.assertLogs(server.log, level="INFO") as cm:
+            self.assertEqual(req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)[0].status, 200)
+            self.assertEqual(self.wait_zip(FOLDER)["state"], "ready")
+            manifest = server.zip_paths(FOLDER)[1]  # the sweep ages zips by their manifest
+            old = time.time() - server.ZIP_TTL - 60
+            os.utime(manifest, (old, old))
+            server.sweep_zips()
+            spare, server.ZIP_SPARE = server.ZIP_SPARE, 1 << 62
+            try:
+                self.assertEqual(req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)[0].status, 200)
+                self.assertEqual(self.wait_zip(FOLDER)["state"], "failed")
+            finally:
+                server.ZIP_SPARE = spare
+            self.assertEqual(req("POST", "/api/zips/clear", "", hdr)[0].status, 200)
+            self.wait_logs(cm, lambda out: any("POST /api/zips/clear" in l for l in out))
+        joined = "\n".join(cm.output)
+        self.assertIn("zip %s queued" % FOLDER, joined)
+        self.assertIn("zip %s started size=" % FOLDER, joined)
+        self.assertIn("zip %s finished size=" % FOLDER, joined)
+        self.assertIn("seconds=", joined)
+        self.assertIn("zips swept count=1", joined)
+        self.assertIn("zip %s failed:" % FOLDER, joined)
+        self.assertIn("zips cleared count=", joined)
+
+        old_qbit = server.QBIT
+        server.QBIT = "http://127.0.0.1:1"
+        try:
+            with self.assertLogs(server.log, level="WARNING") as cm:
+                self.assertEqual(req("GET", "/api/torrents", headers=self.cookie)[0].status, 502)
+                self.wait_logs(cm, lambda out: any("qbit torrents/info" in l for l in out))
+            self.assertTrue(any("qbit torrents/info" in line for line in cm.output))
+        finally:
+            server.QBIT = old_qbit
 
 
 if __name__ == "__main__":

@@ -2,15 +2,20 @@
 """torr.do: a tiny qBittorrent front end that also serves finished downloads. Standard library only."""
 import contextlib
 import email.parser
+import email.utils
+import errno
 import email.policy
 import fcntl
 import hashlib
 import hmac
 import http.cookiejar
 import json
+import logging
 import os
 import re
+import queue
 import secrets
+import shutil
 import ssl
 import sys
 import tempfile
@@ -22,7 +27,7 @@ import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.1.0"  # the only place the version lives
+__version__ = "0.1.1"  # the only place the version lives
 
 QBIT = os.environ.get("QBIT_URL", "http://127.0.0.1:8080").rstrip("/")
 QBIT_USER = os.environ.get("QBIT_USER", "")
@@ -41,10 +46,40 @@ STATIC = {
 SESSION_SECONDS = 30 * 24 * 3600
 MAX_BODY = 10 * 1024 * 1024
 CHUNK = 1024 * 1024
+ZIP_DIR = os.environ.get("TORRDO_ZIPS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "zips"))
+ZIP_TTL = 24 * 3600  # a prepared zip is deleted after this long without a download
+ZIP_SPARE = 512 * 1024 * 1024  # keep this much disk free beyond the zip itself
 USERS_FILE = os.environ.get("TORRDO_USERS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "users.json"))
 USER_RE = re.compile(r"[a-z0-9_-]{1,32}")
 PBKDF2_ROUNDS = 200_000
 DUMMY_SALT = "00" * 16  # hashed against for unknown users, so a wrong username takes as long as a wrong password
+
+LOG_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
+log = logging.getLogger("torrdo")
+
+
+def parse_log_level(value):
+    return LOG_LEVELS.get((value or "").strip().upper(), logging.INFO)
+
+
+def configure_logging(level=None):
+    lvl = parse_log_level(os.environ.get("LOG_LEVEL", "info") if level is None else level)
+    logging.basicConfig(
+        stream=sys.stderr,
+        level=lvl,
+        format="%(asctime)s %(levelname)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S",
+        force=True,
+    )
+
+
+configure_logging()
 
 
 def tag_for(user):
@@ -142,8 +177,7 @@ def setup_needed():
             return False
         if setup_code is None:
             setup_code = secrets.token_hex(4)
-            print("torr.do setup code: %s  (enter it on the setup page to create the admin account)" % setup_code,
-                  file=sys.stderr, flush=True)
+            log.warning("torr.do setup code: %s  (enter it on the setup page to create the admin account)", setup_code)
     return True
 
 
@@ -155,12 +189,15 @@ def run_setup(code, user, password):
             return 409, "Already set up"
         if not isinstance(code, str) or not hmac.compare_digest(code.strip().lower().encode(), setup_code.encode()):
             time.sleep(1)
+            log.info("setup failed: wrong code")
             return 401, "Wrong setup code"
         try:
             set_password(user, password, admin=True)
         except ValueError as e:
+            log.info("setup failed: %s", e)
             return 400, str(e)
         setup_code = None
+        log.info("setup ok user=%s", user)
 
 
 def sign(user, expiry, data):
@@ -179,11 +216,12 @@ def session_user(cookie_header):
     return m[1] if hmac.compare_digest(m[3], sign(m[1], m[2], data)) else None
 
 
-# Download links carry their own short-lived signature, so they work where the session cookie isn't sent: iOS opens
-# them from the home-screen app in Safari's sheet, which doesn't share the app's cookies. A token only opens that one
-# torrent's downloads, for 1-2 hours, and dies with a password change like a session does.
+# Download links carry their own short-lived signature, so they work where the session cookie isn't sent: iOS hands
+# them from the home-screen app to the Safari app, which doesn't share the app's cookies. A token only opens that one
+# torrent's downloads, for about a day, and dies with a password change like a session does.
 def dl_token(user, h, data):
-    expiry = str((int(time.time()) // 3600 + 2) * 3600)  # whole hours, so a link doesn't change on every poll
+    # Whole hours, so a link doesn't change on every poll; a day, so Safari can still resume a download much later.
+    expiry = str((int(time.time()) // 3600 + 25) * 3600)
     return "%s.%s.%s" % (user, expiry, sign(user, "dl-%s-%s" % (h, expiry), data))
 
 
@@ -252,20 +290,44 @@ opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.coo
 def qbit_login():
     body = urllib.parse.urlencode({"username": QBIT_USER, "password": QBIT_PASS}).encode()
     req = urllib.request.Request(QBIT + "/api/v2/auth/login", body, {"Referer": QBIT})
-    with opener.open(req, timeout=30) as r:
-        if r.read().strip() != b"Ok.":
-            raise RuntimeError("qBittorrent rejected QBIT_USER/QBIT_PASS")
+    t0 = time.monotonic()
+    try:
+        with opener.open(req, timeout=30) as r:
+            ok = r.read().strip() == b"Ok."
+            ms = int((time.monotonic() - t0) * 1000)
+            if not ok:
+                log.warning("qbit auth/login failed: rejected credentials ms=%d", ms)
+                raise RuntimeError("qBittorrent rejected QBIT_USER/QBIT_PASS")
+            log.debug("qbit auth/login status=%d ms=%d", r.status, ms)
+    except urllib.error.HTTPError as e:
+        log.warning("qbit auth/login status=%d ms=%d", e.code, int((time.monotonic() - t0) * 1000))
+        raise
+    except (urllib.error.URLError, OSError) as e:
+        log.warning("qbit auth/login error=%s ms=%d", getattr(e, "reason", e), int((time.monotonic() - t0) * 1000))
+        raise
 
 
 def qbit(path, data=None, headers=None, retry=True):
     req = urllib.request.Request(QBIT + "/api/v2/" + path, data, {"Referer": QBIT, **(headers or {})})
+    t0 = time.monotonic()
     try:
         with opener.open(req, timeout=60) as r:
-            return r.read()
+            body = r.read()
+            log.debug("qbit %s status=%d ms=%d", path, r.status, int((time.monotonic() - t0) * 1000))
+            return body
     except urllib.error.HTTPError as e:
+        ms = int((time.monotonic() - t0) * 1000)
         if e.code in (401, 403) and retry:
+            log.debug("qbit %s status=%d ms=%d (re-login)", path, e.code, ms)
             qbit_login()
             return qbit(path, data, headers, False)
+        if e.code == 404:
+            log.debug("qbit %s status=%d ms=%d", path, e.code, ms)
+        else:
+            log.warning("qbit %s status=%d ms=%d", path, e.code, ms)
+        raise
+    except (urllib.error.URLError, OSError) as e:
+        log.warning("qbit %s error=%s ms=%d", path, getattr(e, "reason", e), int((time.monotonic() - t0) * 1000))
         raise
 
 
@@ -290,12 +352,58 @@ def disposition(name):
     return "attachment; filename*=UTF-8''" + urllib.parse.quote(name)
 
 
+def redact_path(path):
+    if "?" not in path:
+        return path
+    base, qs = path.split("?", 1)
+    qs = re.sub(r"(^|&)(?:t|%74)=[^&#]*", r"\1t=<redacted>", qs, flags=re.IGNORECASE)
+    return base + "?" + qs
+
+
+class _CountingWriter:
+    """Forwards writes to wfile while counting bytes written (for streamed zips)."""
+
+    def __init__(self, wfile, add):
+        self._wfile = wfile
+        self._add = add
+        self._pos = 0
+
+    def write(self, b):
+        n = self._wfile.write(b)
+        self._pos += n
+        self._add(n)
+        return n
+
+    def tell(self):
+        return self._pos
+
+    def flush(self):
+        self._wfile.flush()
+
+    def writable(self):
+        return True
+
+    def seekable(self):
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "torrdo/" + __version__
+
+    def log_request(self, code="-", size="-"):
+        pass
+
+    def log_message(self, format, *args):
+        log.warning(format, *args)
+
+    def send_response(self, code, message=None):
+        self._status = code
+        super().send_response(code, message)
 
     def reply(self, code, body=b"", ctype="application/json", headers=()):
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
+        self._bytes_total = len(body)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -303,7 +411,9 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if body:
+            self.wfile.write(body)
+            self._bytes_sent += len(body)
 
     def authed(self):
         """The logged-in username, or None."""
@@ -320,22 +430,66 @@ class Handler(BaseHTTPRequestHandler):
         data, expiry = load_users(), str(int(time.time()) + SESSION_SECONDS)
         if user not in data["users"]:  # deleted between the password check and now
             return self.reply(401, {"error": "Wrong username or password"})
+        self._user = user
         cookie = "torrdo=%s.%s.%s; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (
             user, expiry, sign(user, expiry, data), SESSION_SECONDS)
         self.reply(200, {"ok": True, "user": user}, headers=[("Set-Cookie", cookie)])
 
+    def _log_access(self):
+        ms = int((time.monotonic() - self._req_start) * 1000)
+        url_path = urllib.parse.urlsplit(self.path).path
+        level = logging.DEBUG if (
+            not self._aborted and self.command == "GET" and (url_path in STATIC or url_path == "/api/torrents")
+        ) else logging.INFO
+        if self._aborted:
+            total = str(self._bytes_total) if self._bytes_total is not None else "-"
+            bytes_str = "%d/%s aborted" % (self._bytes_sent, total)
+        else:
+            bytes_str = str(self._bytes_sent)
+        parts = [
+            "user=%s" % (self._user or "-"),
+            self.command or "-",
+            redact_path(self.path or "-"),
+            "status=%s" % (self._status if self._status is not None else "-"),
+            "bytes=%s" % bytes_str,
+            "ms=%d" % ms,
+        ]
+        rng = self.headers.get("Range")
+        if rng:
+            parts.append("range=%s" % rng.strip())
+        if self.headers.get("If-Range"):
+            parts.append("if-range=present")
+        log.log(level, " ".join(parts))
+
     def handle_one_request(self):
+        self.command = None
+        self.path = ""
+        self.requestline = ""
+        self.raw_requestline = b""
+        self.headers = {}
+        self._req_start = time.monotonic()
+        self._user = None
+        self._status = None
+        self._bytes_sent = 0
+        self._bytes_total = None
+        self._aborted = False
         try:
             super().handle_one_request()
         except (BrokenPipeError, ConnectionResetError):
+            self._aborted = True
             self.close_connection = True  # client gave up mid-download
         except (urllib.error.URLError, RuntimeError, OSError) as e:
-            self.log_error("upstream error: %s", e)
+            log.warning("upstream error: %s", e)
             try:
                 self.reply(502, {"error": "qBittorrent error: %s" % e})
+            except (BrokenPipeError, ConnectionResetError):
+                self._aborted = True
             except OSError:
                 pass
             self.close_connection = True
+        finally:
+            if self.command or self._status is not None:
+                self._log_access()
 
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
@@ -350,9 +504,15 @@ class Handler(BaseHTTPRequestHandler):
         user = self.authed() or (dl and dl_token_user(urllib.parse.parse_qs(url.query).get("t", [""])[0], dl[1]))
         if not user:
             return self.reply(401, {"error": "login"})
+        self._user = user
         admin = is_admin(user)
         if path == "/api/me":
             return self.reply(200, {"user": user, "tag": tag_for(user), "admin": admin})
+        if path == "/api/zips":
+            if not admin:
+                return self.reply(403, {"error": "Admins only"})
+            count, size = zip_storage()
+            return self.reply(200, {"count": count, "bytes": size})
         if path == "/api/users":
             if not admin:
                 return self.reply(403, {"error": "Admins only"})
@@ -363,7 +523,9 @@ class Handler(BaseHTTPRequestHandler):
             data = load_users()
             return self.reply(200, [dict({k: t.get(k) for k in keep}, downloaded=t.get("completed", 0),
                                          kind="folder" if os.path.isdir(t.get("content_path") or "") else "file",
-                                         token=dl_token(user, t["hash"], data))
+                                         token=dl_token(user, t["hash"], data),
+                                         zip=zip_status(t["hash"]) if t.get("progress", 0) >= 1
+                                         and os.path.isdir(t.get("content_path") or "") else None)
                                     for t in torrents() if admin or is_mine(user, t)])
         m = re.fullmatch(r"/api/files/([0-9a-f]{40}|[0-9a-f]{64})", path)
         if m:
@@ -396,28 +558,48 @@ class Handler(BaseHTTPRequestHandler):
         text = lambda k: req.get(k) if isinstance(req.get(k), str) else ""
         name = text("username").strip().lower()  # iOS likes to capitalise the first letter
         if path == "/login":
+            safe_name = name if USER_RE.fullmatch(name) else "-"
             if not USER_RE.fullmatch(name) or not check_login(name, text("password")):
+                log.info("login failed user=%s", safe_name)
                 return self.reply(401, {"error": "Wrong username or password"})
-            return self.session_reply(name)
+            self.session_reply(name)
+            if self._status == 200:
+                log.info("login ok user=%s", name)
+            else:
+                log.info("login failed user=%s", name)
+            return
         if path == "/setup":
             err = run_setup(text("code"), name, text("password"))
             return self.reply(err[0], {"error": err[1]}) if err else self.session_reply(name)
         if path == "/logout":
+            self._user = self.authed()
+            log.info("logout user=%s", self._user or "-")
             cookie = "torrdo=; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
             return self.reply(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
         user = self.authed()
         if not user:
             return self.reply(401, {"error": "login"})
+        self._user = user
         if path.startswith("/api/users"):
             return self.manage_users(user, path, req, name, text("password"))
-        if path in ("/api/pause", "/api/resume", "/api/delete"):
+        if path == "/api/zips/clear":
+            if not is_admin(user):
+                return self.reply(403, {"error": "Admins only"})
+            return self.reply(200, {"ok": True, "freed": clear_zips()})
+        if path in ("/api/pause", "/api/resume", "/api/delete", "/api/zip"):
             h = text("hash")
             if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", h):
                 return self.reply(400, {"error": "expected {\"hash\": ...}"})
-            if not self.owned(user, h):
+            t = self.owned(user, h)
+            if not t:
                 return self.reply(404, {"error": "no such torrent"})
+            if path == "/api/zip":
+                if t["progress"] < 1 or not os.path.isdir(t.get("content_path") or ""):
+                    return self.reply(409, {"error": "Only finished folders can be zipped"})
+                return self.reply(200, start_zip(h, t["content_path"]))
             if path == "/api/delete":
                 qbit_form("torrents/delete", hashes=h, deleteFiles="true" if req.get("deleteFiles") is True else "false")
+                drop_zip(h)
             else:
                 # qBittorrent 5 renamed pause/resume to stop/start; older versions only know the old names.
                 new, old = ("torrents/stop", "torrents/pause") if path == "/api/pause" else ("torrents/start", "torrents/resume")
@@ -471,6 +653,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(409, {"error": "not finished yet"})
         p = t["content_path"]
         if os.path.isdir(p):
+            zp = prepared_zip(t["hash"], p)
+            if zp:
+                try:
+                    # Mark it used via the manifest: touching the zip itself would change its ETag and
+                    # Last-Modified, and Safari would then restart the download instead of resuming.
+                    os.utime(zip_paths(t["hash"])[1])
+                    return self.send_file(zp, os.path.basename(p) + ".zip")
+                except FileNotFoundError:  # cleared just now: stream instead
+                    pass
             return self.send_zip(p)
         if os.path.isfile(p):
             return self.send_file(p)
@@ -492,10 +683,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_file(p)
         self.reply(404, {"error": "file not found on disk"})
 
-    def send_file(self, p):
-        size = os.path.getsize(p)
+    def send_file(self, p, name=None):
+        # Open first: a prepared zip cleared after this still sends in full from the open file.
+        with open(p, "rb") as f:
+            return self.send_open_file(f, name or os.path.basename(p))
+
+    def send_open_file(self, f, name):
+        st = os.fstat(f.fileno())
+        size = st.st_size
+        # Validators: Safari only resumes a broken download when it can tell the file hasn't changed.
+        etag = '"%x-%x"' % (size, int(st.st_mtime))
+        modified = email.utils.formatdate(st.st_mtime, usegmt=True)
         start, end, code = 0, size - 1, 200
         m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+        if_range = self.headers.get("If-Range")
+        if if_range and if_range.strip() not in (etag, modified):
+            m = None  # the file changed since the client's copy: send all of it
         if m and (m[1] or m[2]):
             if m[1]:
                 start = int(m[1])
@@ -505,28 +708,33 @@ class Handler(BaseHTTPRequestHandler):
             if start > end:
                 return self.reply(416, b"", "text/plain", [("Content-Range", "bytes */%d" % size)])
             code = 206
+        total = end - start + 1
+        self._bytes_total = total
         self.send_response(code)
         # Always a generic type: with a real one (video/mp4, ...) iOS opens its full-screen viewer instead of saving.
         self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Content-Length", str(total))
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Content-Disposition", disposition(os.path.basename(p)))
+        self.send_header("ETag", etag)
+        self.send_header("Last-Modified", modified)
+        self.send_header("Content-Disposition", disposition(name))
         if code == 206:
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
         self.end_headers()
-        with open(p, "rb") as f:
-            f.seek(start)
-            left = end - start + 1
-            while left > 0:
-                chunk = f.read(min(CHUNK, left))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                left -= len(chunk)
+        f.seek(start)
+        left = total
+        while left > 0:
+            chunk = f.read(min(CHUNK, left))
+            if not chunk:
+                break
+            self.wfile.write(chunk)
+            self._bytes_sent += len(chunk)
+            left -= len(chunk)
 
     def send_zip(self, folder):
         # Streamed and uncompressed (media is already compressed): no temp file, but no size, so no
         # progress bar or resume on the client.
+        self._bytes_total = None
         self.send_response(200)
         self.send_header("Content-Type", "application/zip")
         self.send_header("Content-Disposition", disposition(os.path.basename(folder) + ".zip"))
@@ -534,12 +742,268 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
         root = os.path.dirname(folder)
-        with zipfile.ZipFile(self.wfile, "w", zipfile.ZIP_STORED, strict_timestamps=False) as zf:
+
+        def _count(n):
+            self._bytes_sent += n
+
+        with zipfile.ZipFile(_CountingWriter(self.wfile, _count), "w", zipfile.ZIP_STORED, strict_timestamps=False) as zf:
             for d, dirs, files in os.walk(folder):
                 dirs.sort()
                 for f in sorted(files):
                     full = os.path.join(d, f)
                     zf.write(full, os.path.relpath(full, root))
+
+
+# --- prepared zips: folders zipped to disk first, so the download has a size and can resume ---
+# Files: ZIP_DIR/<hash>.zip, <hash>.json (what it was built from), <hash>.zip.part while building.
+zip_jobs = {}  # hash -> {"state": "queued"|"building"|"failed", "done", "total", "error"}
+zip_lock = threading.Lock()
+zip_queue = queue.Queue()
+zip_worker = None
+
+
+def folder_files(folder):
+    """[(full path, name inside the zip)] in a stable order, as the streamed zip uses."""
+    root, out = os.path.dirname(folder), []
+    for d, dirs, names in os.walk(folder):
+        dirs.sort()
+        for n in sorted(names):
+            full = os.path.join(d, n)
+            out.append((full, os.path.relpath(full, root)))
+    return out
+
+
+def folder_signature(entries):
+    """Changes when files are added, removed, resized or rewritten."""
+    sts = [os.stat(full) for full, _ in entries]
+    return [len(sts), sum(st.st_size for st in sts), max((int(st.st_mtime) for st in sts), default=0)]
+
+
+def zip_paths(h):
+    base = os.path.join(ZIP_DIR, h)
+    return base + ".zip", base + ".json", base + ".zip.part"
+
+
+def remove_zip(h):
+    for p in zip_paths(h):
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+
+
+def prepared_zip(h, folder):
+    """Path of a ready zip still matching the folder, else None (a stale one is deleted)."""
+    zp, manifest, _ = zip_paths(h)
+    try:
+        with open(manifest) as f:
+            built = json.load(f)
+    except (FileNotFoundError, ValueError):
+        return None
+    try:
+        sig = folder_signature(folder_files(folder))
+    except OSError:  # a file vanished mid-walk: treat as changed
+        sig = None
+    if not os.path.isfile(zp) or built.get("folder") != folder or built.get("sig") != sig:
+        with zip_lock:
+            job = zip_jobs.get(h)
+            if not (job and job["state"] in ("queued", "building")):  # never under a running rebuild
+                remove_zip(h)
+        return None
+    return zp
+
+
+def zip_status(h):
+    """The `zip` object for api/torrents (cheap: no folder walk)."""
+    with zip_lock:
+        job = zip_jobs.get(h)
+        if job:
+            return public(job)
+    try:
+        size = os.path.getsize(zip_paths(h)[0])
+    except OSError:
+        return {"state": "none", "done": 0, "total": 0}
+    return {"state": "ready", "done": size, "total": size}
+
+
+def public(job):
+    return {k: v for k, v in job.items() if k != "cancel"}
+
+
+def start_zip(h, folder):
+    """Queue a build unless one is queued, running or already ready. Returns the zip status."""
+    global zip_worker
+    with zip_lock:
+        job = zip_jobs.get(h)
+        if job and job["state"] in ("queued", "building") and not job.get("cancel"):
+            return public(job)
+    if prepared_zip(h, folder):
+        return zip_status(h)
+    with zip_lock:
+        job = zip_jobs.get(h)
+        if job and job["state"] in ("queued", "building"):
+            if job["state"] == "queued":
+                job.pop("cancel", None)  # removed and re-added before the worker got to it: build after all
+            return public(job)
+        zip_jobs[h] = {"state": "queued", "done": 0, "total": 0}
+        zip_queue.put((h, folder))
+        log.info("zip %s queued", h)
+        if zip_worker is None or not zip_worker.is_alive():
+            zip_worker = threading.Thread(target=zip_loop, daemon=True)
+            zip_worker.start()
+        return public(zip_jobs[h])
+
+
+def drop_zip(h):
+    """The torrent is gone: cancel a queued or running build and delete its files."""
+    with zip_lock:
+        job = zip_jobs.get(h)
+        if job and job["state"] in ("queued", "building"):
+            job["cancel"] = True  # the worker stops and cleans up
+            return
+        zip_jobs.pop(h, None)
+        remove_zip(h)
+
+
+class ZipCancelled(Exception):
+    pass
+
+
+def zip_loop():
+    while True:
+        h, folder = zip_queue.get()
+        try:
+            build_zip(h, folder)
+            with zip_lock:
+                if zip_jobs.pop(h, {}).get("cancel"):  # removed right after it finished
+                    remove_zip(h)
+        except ZipCancelled:
+            with zip_lock:
+                zip_jobs.pop(h, None)
+                remove_zip(h)
+        except Exception as e:  # report every failure on the card; keep the worker alive
+            if isinstance(e, OSError) and e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
+                msg = "Not enough disk space on the server"
+            else:
+                msg = str(e) if isinstance(e, ZipError) else "Couldn't build the zip: %s" % e
+            with zip_lock:  # one block, so a removal arriving now can't be overwritten by "failed"
+                remove_zip(h)
+                if zip_jobs.get(h, {}).get("cancel"):  # torrent removed (maybe with its files) mid-build
+                    zip_jobs.pop(h, None)
+                    continue
+                zip_jobs[h] = {"state": "failed", "done": 0, "total": 0, "error": msg}
+            log.info("zip %s failed: %s", h, e)
+
+
+class ZipError(Exception):
+    pass
+
+
+def build_zip(h, folder):
+    t0 = time.monotonic()
+
+    def check_cancel():
+        if zip_jobs[h].get("cancel"):
+            raise ZipCancelled()
+
+    with zip_lock:
+        check_cancel()
+    os.makedirs(ZIP_DIR, exist_ok=True)
+    sweep_zips()
+    if not os.path.isdir(folder):
+        raise ZipError("The folder is no longer on the server")
+    entries = folder_files(folder)
+    sig = folder_signature(entries)
+    total = sig[1]
+    if shutil.disk_usage(ZIP_DIR).free < total + ZIP_SPARE:
+        raise ZipError("Not enough disk space on the server")
+    zp, manifest, part = zip_paths(h)
+    with zip_lock:
+        check_cancel()
+        zip_jobs[h].update(state="building", done=0, total=total)
+    log.info("zip %s started size=%d", h, total)
+    done = 0
+    with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED) as zf:
+        for full, arc in entries:
+            info = zipfile.ZipInfo.from_file(full, arc, strict_timestamps=False)
+            info.compress_type = zipfile.ZIP_STORED
+            with open(full, "rb") as src, zf.open(info, "w") as dst:
+                while True:
+                    chunk = src.read(CHUNK)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    done += len(chunk)
+                    with zip_lock:
+                        check_cancel()
+                        zip_jobs[h]["done"] = done
+    with zip_lock:  # publish atomically, unless the torrent was removed meanwhile
+        check_cancel()
+        with open(manifest, "w") as f:
+            json.dump({"folder": folder, "sig": sig}, f)
+        os.replace(part, zp)
+    log.info("zip %s finished size=%d seconds=%.2f", h, os.path.getsize(zp), time.monotonic() - t0)
+
+
+def zip_storage():
+    """(number of prepared zips, bytes they take) in ZIP_DIR."""
+    try:
+        names = os.listdir(ZIP_DIR)
+    except FileNotFoundError:
+        return 0, 0
+    count = total = 0
+    for n in names:
+        if n.endswith((".zip", ".part")):
+            try:
+                total += os.path.getsize(os.path.join(ZIP_DIR, n))
+            except OSError:  # removed meanwhile
+                continue
+            count += n.endswith(".zip")
+    return count, total
+
+
+def clear_zips():
+    """Admin cleanup: delete every prepared zip that isn't queued or building. Returns bytes freed."""
+    before = zip_storage()[1]
+    with zip_lock:  # held throughout, so no build can start between the check and the delete
+        busy = {h for h, j in zip_jobs.items() if j["state"] in ("queued", "building")}
+        for h in [h for h, j in zip_jobs.items() if j["state"] == "failed"]:
+            del zip_jobs[h]
+        try:
+            names = os.listdir(ZIP_DIR)
+        except FileNotFoundError:
+            names = []
+        targets = {n.split(".")[0] for n in names} - busy
+        for h in targets:
+            remove_zip(h)
+    freed = max(0, before - zip_storage()[1])
+    log.info("zips cleared count=%d freed=%d", len(targets), freed)
+    return freed
+
+
+def sweep_zips():
+    """Delete zips not downloaded within ZIP_TTL, and leftovers of builds cut short by a restart."""
+    now = time.time()
+    with zip_lock:
+        busy = {h for h, j in zip_jobs.items() if j["state"] in ("queued", "building")}
+        try:
+            names = os.listdir(ZIP_DIR)
+        except FileNotFoundError:
+            return
+        swept = set()
+        for n in names:
+            h = n.split(".")[0]
+            if h in busy or h in swept:
+                continue
+            try:  # last download time lives on the manifest (see Handler.download)
+                old = n.endswith(".json") and now - os.path.getmtime(os.path.join(ZIP_DIR, n)) > ZIP_TTL
+            except OSError:
+                continue
+            if n.endswith(".part") or old:
+                remove_zip(h)
+                swept.add(h)
+    if swept:
+        log.info("zips swept count=%d", len(swept))
 
 
 def make_server(host=HOST, port=PORT):
@@ -586,6 +1050,7 @@ if __name__ == "__main__" and len(sys.argv) > 1:
         sys.exit(str(e))
 elif __name__ == "__main__":
     httpd = make_server()
+    sweep_zips()  # leftovers of builds cut short by a restart
     setup_needed()  # prints the setup code on a fresh install
-    print("torr.do on %s://%s:%d" % ("https" if TLS_CERT else "http", HOST, PORT), flush=True)
+    log.info("torr.do on %s://%s:%d", "https" if TLS_CERT else "http", HOST, PORT)
     httpd.serve_forever()
