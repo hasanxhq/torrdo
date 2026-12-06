@@ -563,16 +563,21 @@ function setTab(tab) {
 
 async function loadFiles(hash) {
   if (ui.files[hash] || ui.filesLoading.has(hash)) return;
+  const gen = sessionGen;
   ui.filesLoading.add(hash);
   try {
     const r = await api("api/files/" + hash);
-    ui.files[hash] = await r.json();
+    if (gen !== sessionGen) return;
+    const files = await r.json();
+    if (gen !== sessionGen) return;
+    ui.files[hash] = files;
   } catch (e) {
+    if (gen !== sessionGen) return;
     if (e.message !== "login") toast(e.message);
     ui.expanded.delete(hash);
   } finally {
     ui.filesLoading.delete(hash);
-    renderList();
+    if (gen === sessionGen) renderList();
   }
 }
 
@@ -586,11 +591,14 @@ function toggleFiles(hash) {
 }
 
 async function doAction(path, body, okMsg) {
+  const gen = sessionGen;
   try {
     await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (gen !== sessionGen) return;
     toast(okMsg);
     await refresh();
   } catch (e) {
+    if (gen !== sessionGen) return;
     if (e.message !== "login") toast(e.message);
   }
 }
@@ -789,7 +797,9 @@ async function refresh() {
 }
 
 async function addTorrents(fd, clear) {
+  const gen = sessionGen;
   await api("api/add", { method: "POST", body: fd });
+  if (gen !== sessionGen) return;
   toast("Added");
   if (clear.magnet) $("magnetInput").value = "";
   if (clear.files) $("fileInput").value = "";
@@ -817,9 +827,11 @@ $("addForm").addEventListener("submit", async e => {
   if (!urls) return;
   const fd = new FormData();
   fd.append("urls", urls);
+  const gen = sessionGen;
   try {
     await addTorrents(fd, { magnet: true });
   } catch (err) {
+    if (gen !== sessionGen) return;
     if (err.message !== "login") toast(err.message);
   }
 });
@@ -832,9 +844,11 @@ $("fileInput").addEventListener("change", async () => {
   if (!files.length) return;
   const fd = new FormData();
   for (const f of files) fd.append("torrents", f, f.name);
+  const gen = sessionGen;
   try {
     await addTorrents(fd, { files: true });
   } catch (err) {
+    if (gen !== sessionGen) return;
     if (err.message !== "login") toast(err.message);
   }
 });
