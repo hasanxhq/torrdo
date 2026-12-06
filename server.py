@@ -8,7 +8,6 @@ import hashlib
 import hmac
 import http.cookiejar
 import json
-import mimetypes
 import os
 import re
 import secrets
@@ -180,6 +179,24 @@ def session_user(cookie_header):
     return m[1] if hmac.compare_digest(m[3], sign(m[1], m[2], data)) else None
 
 
+# Download links carry their own short-lived signature, so they work where the session cookie isn't sent: iOS opens
+# them from the home-screen app in Safari's sheet, which doesn't share the app's cookies. A token only opens that one
+# torrent's downloads, for 1-2 hours, and dies with a password change like a session does.
+def dl_token(user, h, data):
+    expiry = str((int(time.time()) // 3600 + 2) * 3600)  # whole hours, so a link doesn't change on every poll
+    return "%s.%s.%s" % (user, expiry, sign(user, "dl-%s-%s" % (h, expiry), data))
+
+
+def dl_token_user(token, h):
+    m = re.fullmatch(r"([a-z0-9_-]{1,32})\.(\d{1,12})\.([0-9a-f]{64})", token or "")
+    if not m or int(m[2]) <= time.time():
+        return None
+    data = load_users()
+    if m[1] not in data["users"] or not data.get("secret"):
+        return None
+    return m[1] if hmac.compare_digest(m[3], sign(m[1], "dl-%s-%s" % (h, m[2]), data)) else None
+
+
 def check_login(user, password):
     # shortcut: one wrong guess per second for the whole server, not per client, since behind nginx every
     # client is 127.0.0.1. Fine with long passwords; add per-IP limits if the app is exposed directly.
@@ -321,14 +338,16 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def do_GET(self):
-        path = urllib.parse.urlsplit(self.path).path
+        url = urllib.parse.urlsplit(self.path)
+        path = url.path
         if path in STATIC:
             name, ctype = STATIC[path]
             with open(os.path.join(STATIC_DIR, name), "rb") as f:
                 return self.reply(200, f.read(), ctype)
         if path == "/api/setup":
             return self.reply(200, {"needed": setup_needed()})
-        user = self.authed()
+        dl = re.fullmatch(r"/dl/([0-9a-f]{40}|[0-9a-f]{64})(?:/(\d+))?", path)
+        user = self.authed() or (dl and dl_token_user(urllib.parse.parse_qs(url.query).get("t", [""])[0], dl[1]))
         if not user:
             return self.reply(401, {"error": "login"})
         admin = is_admin(user)
@@ -341,8 +360,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, [{"user": u, "admin": bool(users[u].get("admin"))} for u in sorted(users)])
         if path == "/api/torrents":
             keep = ("hash", "name", "progress", "state", "size", "dlspeed", "eta", "added_on", "tags")
+            data = load_users()
             return self.reply(200, [dict({k: t.get(k) for k in keep}, downloaded=t.get("completed", 0),
-                                         kind="folder" if os.path.isdir(t.get("content_path") or "") else "file")
+                                         kind="folder" if os.path.isdir(t.get("content_path") or "") else "file",
+                                         token=dl_token(user, t["hash"], data))
                                     for t in torrents() if admin or is_mine(user, t)])
         m = re.fullmatch(r"/api/files/([0-9a-f]{40}|[0-9a-f]{64})", path)
         if m:
@@ -350,12 +371,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "no such torrent"})
             return self.reply(200, [{"index": f.get("index", i), "name": f["name"], "size": f["size"],
                                      "progress": f["progress"]} for i, f in enumerate(files(m[1]))])
-        m = re.fullmatch(r"/dl/([0-9a-f]{40}|[0-9a-f]{64})(?:/(\d+))?", path)
-        if m:
-            t = self.owned(user, m[1])
+        if dl:
+            t = self.owned(user, dl[1])
             if not t:
                 return self.reply(404, {"error": "no such torrent"})
-            return self.download(t) if m[2] is None else self.download_one(t, int(m[2]))
+            return self.download(t) if dl[2] is None else self.download_one(t, int(dl[2]))
         self.reply(404, {"error": "not found"})
 
     def do_POST(self):
@@ -486,7 +506,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(416, b"", "text/plain", [("Content-Range", "bytes */%d" % size)])
             code = 206
         self.send_response(code)
-        self.send_header("Content-Type", mimetypes.guess_type(p)[0] or "application/octet-stream")
+        # Always a generic type: with a real one (video/mp4, ...) iOS opens its full-screen viewer instead of saving.
+        self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Disposition", disposition(os.path.basename(p)))

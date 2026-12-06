@@ -129,6 +129,17 @@ class T(unittest.TestCase):
         self.assertEqual(body, b"789")
         self.assertEqual(req("GET", "/dl/" + FILE, headers={**self.cookie, "Range": "bytes=20-"})[0].status, 416)
 
+    def test_download_links_work_without_the_cookie(self):
+        t = {x["hash"]: x["token"] for x in json.loads(req("GET", "/api/torrents", headers=self.cookie)[1])}
+        r, body = req("GET", "/dl/%s?t=%s" % (FILE, t[FILE]))
+        self.assertEqual((r.status, body, r.getheader("Content-Type")), (200, b"0123456789", "application/octet-stream"))
+        self.assertEqual(req("GET", "/dl/%s/0?t=%s" % (FOLDER, t[FOLDER]))[0].status, 200)
+        self.assertEqual(req("GET", "/dl/%s?t=%s" % (FOLDER, t[FILE]))[0].status, 401)  # bound to its torrent
+        self.assertEqual(req("GET", "/api/torrents?t=" + t[FILE])[0].status, 401)  # only opens downloads
+        user, expiry, sig = t[FILE].split(".")
+        self.assertEqual(req("GET", "/dl/%s?t=%s" % (FILE, ".".join([user, str(int(expiry) + 3600), sig])))[0].status, 401)
+        self.assertEqual(req("GET", "/dl/%s?t=bob.%s.%s" % (FILE, expiry, sig))[0].status, 401)
+
     def test_folder_zip(self):
         r, body = req("GET", "/dl/" + FOLDER, headers=self.cookie)
         self.assertEqual(r.status, 200)

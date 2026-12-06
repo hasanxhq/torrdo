@@ -448,6 +448,12 @@
 
 <script>
 const $ = id => document.getElementById(id);
+// From the home screen, iOS opens downloads in a full-screen viewer with no way back; a new window opens in
+// Safari's in-app sheet instead, which offers to download and has a Done button back to the app.
+function saveLink(a) {
+  a.setAttribute("download", "");
+  if (navigator.standalone) { a.target = "_blank"; a.rel = "noopener"; }
+}
 const PAUSED = new Set(["pausedDL", "pausedUP", "stoppedDL", "stoppedUP"]);
 const ERRORS = new Set(["error", "missingFiles"]);
 const TAB_KEY = "torrdo-tab";
@@ -832,8 +838,8 @@ function buildCard(t) {
     const saveRow = document.createElement("div");
     const pill = document.createElement("a");
     pill.className = "pill";
-    pill.href = "dl/" + t.hash;
-    pill.setAttribute("download", "");
+    pill.href = "dl/" + t.hash + "?t=" + encodeURIComponent(t.token);
+    saveLink(pill);
     pill.textContent = t.kind === "folder" ? "Save zip" : "Save file";
     saveRow.append(pill);
     card.append(saveRow);
@@ -875,8 +881,8 @@ function buildCard(t) {
           } else {
             const a = document.createElement("a");
             a.className = "pill";
-            a.href = "dl/" + t.hash + "/" + f.index;
-            a.setAttribute("download", "");
+            a.href = "dl/" + t.hash + "/" + f.index + "?t=" + encodeURIComponent(t.token);
+            saveLink(a);
             a.textContent = "Save";
             li.append(a);
           }

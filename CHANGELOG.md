@@ -16,3 +16,8 @@
   everything and manage people under **Users**. **Mine** is the default tab.
 - First-run setup page that creates the admin account, guarded by a one-time code printed to the server log.
   `server.py admin|unadmin <name>` changes a role from the command line.
+
+### Fixed
+- On iOS, **Save** from the home-screen app opened the file in a full-screen viewer with no way back. Saves now
+  open in Safari's sheet, which offers to download, using short-lived signed links (the sheet doesn't share the
+  app's login), and files are always sent as plain downloads.
