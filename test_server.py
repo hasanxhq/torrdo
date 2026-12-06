@@ -16,7 +16,7 @@ open(os.path.join(DATA, "Show", "a.txt"), "wb").write(b"aaa")
 open(os.path.join(DATA, "Show", "Season 1", "b.txt"), "wb").write(b"bbb")
 FILE, FOLDER, PARTIAL = "a" * 40, "b" * 40, "c" * 40
 TORRENTS = [
-    {"hash": FILE, "name": "movie.mkv", "progress": 1, "completed": 10, "save_path": DATA,
+    {"hash": FILE, "name": "movie.mkv", "progress": 1, "completed": 10, "save_path": DATA, "tags": "x, torrdo-ab12",
      "content_path": os.path.join(DATA, "movie.mkv")},
     {"hash": FOLDER, "name": "Show", "progress": 1, "completed": 6, "save_path": DATA,
      "content_path": os.path.join(DATA, "Show")},
@@ -70,9 +70,12 @@ class FakeQbit(BaseHTTPRequestHandler):
 
 qb = ThreadingHTTPServer(("127.0.0.1", 0), FakeQbit)
 threading.Thread(target=qb.serve_forever, daemon=True).start()
-os.environ.update(TORRDO_PASSWORD="correct horse", QBIT_URL="http://127.0.0.1:%d" % qb.server_port,
+os.environ.update(TORRDO_USERS=os.path.join(tempfile.mkdtemp(), "users.json"), QBIT_URL="http://127.0.0.1:%d" % qb.server_port,
                   QBIT_USER="admin", QBIT_PASS="qpass")
 import server  # noqa: E402  (reads env at import)
+
+server.set_password("alice", "correct horse")
+server.set_password("bob", "battery staple")
 
 app = server.make_server("127.0.0.1", 0)
 threading.Thread(target=app.serve_forever, daemon=True).start()
@@ -88,7 +91,7 @@ def req(method, path, body=None, headers=None):
 class T(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        r, _ = req("POST", "/login", json.dumps({"password": "correct horse"}), {"X-Torrdo": "1"})
+        r, _ = req("POST", "/login", json.dumps({"username": "Alice ", "password": "correct horse"}), {"X-Torrdo": "1"})
         assert r.status == 200
         cls.cookie = {"Cookie": r.getheader("Set-Cookie").split(";")[0]}
 
@@ -99,12 +102,16 @@ class T(unittest.TestCase):
     def test_needs_login(self):
         self.assertEqual(req("GET", "/api/torrents")[0].status, 401)
         self.assertEqual(req("GET", "/dl/" + FILE)[0].status, 401)
-        forged = {"Cookie": "torrdo=9999999999." + "0" * 64}
+        forged = {"Cookie": "torrdo=alice.9999999999." + "0" * 64}
         self.assertEqual(req("GET", "/api/torrents", headers=forged)[0].status, 401)
 
     def test_wrong_password_and_missing_header(self):
-        self.assertEqual(req("POST", "/login", '{"password":"x"}', {"X-Torrdo": "1"})[0].status, 401)
-        self.assertEqual(req("POST", "/login", '{"password":"correct horse"}')[0].status, 403)
+        h = {"X-Torrdo": "1"}
+        self.assertEqual(req("POST", "/login", '{"username":"alice","password":"x"}', h)[0].status, 401)
+        self.assertEqual(req("POST", "/login", '{"username":"bob","password":"correct horse"}', h)[0].status, 401)
+        self.assertEqual(req("POST", "/login", '{"username":"carol","password":"correct horse"}', h)[0].status, 401)
+        self.assertEqual(req("POST", "/login", '{"password":"correct horse"}', h)[0].status, 401)
+        self.assertEqual(req("POST", "/login", '{"username":"alice","password":"correct horse"}')[0].status, 403)
 
     def test_list(self):
         r, body = req("GET", "/api/torrents", headers=self.cookie)
@@ -138,11 +145,12 @@ class T(unittest.TestCase):
         body = b'--X\r\nContent-Disposition: form-data; name="urls"\r\n\r\nmagnet:?xt=urn:btih:abc\r\n--X--\r\n'
         hdr = {**self.cookie, "X-Torrdo": "1", "Content-Type": "multipart/form-data; boundary=X"}
         self.assertEqual(req("POST", "/api/add", body, hdr)[0].status, 200)
-        self.assertEqual(posted[-1], ("torrents/add", "multipart/form-data; boundary=X", body))
+        self.assertEqual(posted[-1][:2], ("torrents/add", "multipart/form-data; boundary=X"))
 
     def test_list_has_kind_and_downloaded(self):
         body = json.loads(req("GET", "/api/torrents", headers=self.cookie)[1])
         self.assertEqual([(t["kind"], t["downloaded"]) for t in body], [("file", 10), ("folder", 6), ("file", 1)])
+        self.assertEqual(body[0]["tags"], "x, torrdo-ab12")  # the UI's per-device tab filters on this
 
     def test_files_and_single_file_download(self):
         body = json.loads(req("GET", "/api/files/" + FOLDER, headers=self.cookie)[1])
@@ -174,6 +182,47 @@ class T(unittest.TestCase):
         r, _ = req("POST", "/logout", "", {"X-Torrdo": "1"})
         self.assertEqual(r.status, 200)
         self.assertTrue(r.getheader("Set-Cookie").startswith("torrdo=; Max-Age=0"))
+
+
+    def test_me_and_cookie_names_the_user(self):
+        self.assertTrue(self.cookie["Cookie"].startswith("torrdo=alice."))
+        self.assertEqual(json.loads(req("GET", "/api/me", headers=self.cookie)[1]), {"user": "alice", "tag": "torrdo-alice"})
+
+    def test_cookie_cannot_be_moved_to_another_user(self):
+        moved = {"Cookie": self.cookie["Cookie"].replace("torrdo=alice.", "torrdo=bob.")}
+        self.assertEqual(req("GET", "/api/me", headers=moved)[0].status, 401)
+
+    def test_password_change_and_deletion_end_sessions(self):
+        server.set_password("dave", "first password")
+        r, _ = req("POST", "/login", '{"username":"dave","password":"first password"}', {"X-Torrdo": "1"})
+        dave = {"Cookie": r.getheader("Set-Cookie").split(";")[0]}
+        self.assertEqual(req("GET", "/api/me", headers=dave)[0].status, 200)
+        server.set_password("dave", "second password")
+        self.assertEqual(req("GET", "/api/me", headers=dave)[0].status, 401)
+        r, _ = req("POST", "/login", '{"username":"dave","password":"second password"}', {"X-Torrdo": "1"})
+        dave = {"Cookie": r.getheader("Set-Cookie").split(";")[0]}
+        server.delete_user("dave")
+        self.assertEqual(req("GET", "/api/me", headers=dave)[0].status, 401)
+
+    def test_add_is_tagged_with_the_user_and_rejects_client_tags(self):
+        hdr = {**self.cookie, "X-Torrdo": "1", "Content-Type": "multipart/form-data; boundary=X"}
+        body = b'--X\r\nContent-Disposition: form-data; name="urls"\r\n\r\nmagnet:?xt=urn:btih:abc\r\n--X--\r\n'
+        self.assertEqual(req("POST", "/api/add", body, hdr)[0].status, 200)
+        sent = posted[-1][2]
+        self.assertIn(b'name="tags"\r\n\r\ntorrdo-alice\r\n--X--', sent)
+        self.assertTrue(sent.startswith(body[:-len(b"--X--\r\n")]))
+        spoof = body.replace(b"--X--", b'--X\r\nContent-Disposition: form-data; name="tags"\r\n\r\ntorrdo-bob\r\n--X--')
+        self.assertEqual(req("POST", "/api/add", spoof, hdr)[0].status, 400)
+
+    def test_users_file_stores_only_salted_hashes(self):
+        with open(server.USERS_FILE) as f:
+            raw = f.read()
+        self.assertNotIn("correct horse", raw)
+        self.assertEqual(oct(os.stat(server.USERS_FILE).st_mode & 0o777), "0o600")
+        with self.assertRaises(ValueError):
+            server.set_password("Bad Name", "long enough")
+        with self.assertRaises(ValueError):
+            server.set_password("erin", "short")
 
 
 if __name__ == "__main__":

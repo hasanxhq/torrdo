@@ -10,3 +10,5 @@
 - Pause, resume and remove torrents (optionally deleting their files), and log out.
 - Per-file downloads for finished folder torrents.
 - Redesigned app: cream and beige light theme, true-black dark theme, blue accents, All / Active / Done tabs.
+- User accounts: individual usernames and passwords (`server.py adduser|passwd|deluser|users`), replacing the
+  single `TORRDO_PASSWORD`. Torrents are tagged with the user who added them, shown in a new **Mine** tab.

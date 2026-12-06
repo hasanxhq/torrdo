@@ -8,9 +8,11 @@ next to qBittorrent and talks to it over localhost.
 
 ## How it works
 
-- **Login:** one password (`TORRDO_PASSWORD`), checked on the server. A login lasts 30 days, in an HttpOnly cookie.
-  Wrong guesses are slowed to one per second. Changing the password logs everyone out. **Log out** expires the cookie
-  on that device only; an already-copied cookie stays valid until it expires or you change the password.
+- **Users:** each person has their own username and password, stored as salted PBKDF2 hashes in `users.json` next to
+  `server.py`. A login lasts 30 days, in an HttpOnly cookie. Wrong guesses are slowed to one per second. Changing a
+  user's password or deleting them ends their sessions. **Log out** expires the cookie on that device only.
+- **Mine:** every torrent a user adds is tagged `torrdo-<username>` in qBittorrent, by the server (so nobody can add
+  under someone else's name). The **Mine** tab shows yours; everyone can still see and manage all torrents.
 - **Add:** magnet links, `.torrent` URLs, or `.torrent` files picked from the Files app.
 - **Download:** a single file is sent straight from disk and can resume. A folder is zipped on the fly without
   compression, so there's no wait and no temp file, but iOS shows no progress bar for it and can't resume it.
@@ -26,19 +28,27 @@ Over SSH on the seedbox:
 
 1. Copy this folder to `~/torrdo`.
 2. Find qBittorrent's Web UI port: `grep -i 'WebUI\\Port' ~/.config/qBittorrent/qBittorrent.conf`.
-3. Pick a free port for torrdo: `app-ports free`.
+3. Pick a free port for torrdo from `app-ports free`, and check nothing already listens on it (`ss -ltn | grep :<port>`):
+   the list leaves out ports your own custom apps use.
 4. Create `~/torrdo/.env`, then `chmod 600 ~/torrdo/.env`:
 
    ```
-   TORRDO_PASSWORD=a-long-passphrase-you-dont-use-elsewhere
    QBIT_URL=http://127.0.0.1:<qbittorrent port>
    QBIT_USER=<qbittorrent username>
    QBIT_PASS=<qbittorrent password>
    PORT=<free port>
    ```
 
-5. Pick how to serve it over HTTPS: **A** or **B** below.
-6. Run it as a user service. Create `~/.config/systemd/user/torrdo.service`:
+5. Create a login for each person; it asks for the password (8+ characters):
+
+   ```bash
+   python3 ~/torrdo/server.py adduser <name>
+   ```
+
+   Also: `passwd <name>` to change a password, `deluser <name>` to remove someone, `users` to list them. Changes
+   apply immediately, with no restart.
+6. Pick how to serve it over HTTPS: **A** or **B** below.
+7. Run it as a user service. Create `~/.config/systemd/user/torrdo.service`:
 
    ```ini
    [Unit]
