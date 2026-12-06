@@ -85,6 +85,19 @@ def torrents(hashes=None):
     return json.loads(qbit("torrents/info" + ("?hashes=" + hashes if hashes else "")))
 
 
+def files(h):
+    try:
+        return json.loads(qbit("torrents/files?hash=" + h))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:  # unknown hash
+            return []
+        raise
+
+
+def qbit_form(path, **fields):
+    return qbit(path, urllib.parse.urlencode(fields).encode())
+
+
 def disposition(name):
     return "attachment; filename*=UTF-8''" + urllib.parse.quote(name)
 
@@ -131,10 +144,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, {"error": "login"})
         if path == "/api/torrents":
             keep = ("hash", "name", "progress", "state", "size", "dlspeed", "eta", "added_on")
-            return self.reply(200, [{k: t.get(k) for k in keep} for t in torrents()])
-        m = re.fullmatch(r"/dl/([0-9a-f]{40}|[0-9a-f]{64})", path)
+            return self.reply(200, [dict({k: t.get(k) for k in keep}, downloaded=t.get("completed", 0),
+                                         kind="folder" if os.path.isdir(t.get("content_path") or "") else "file")
+                                    for t in torrents()])
+        m = re.fullmatch(r"/api/files/([0-9a-f]{40}|[0-9a-f]{64})", path)
         if m:
-            return self.download(m[1])
+            return self.reply(200, [{"index": f.get("index", i), "name": f["name"], "size": f["size"],
+                                     "progress": f["progress"]} for i, f in enumerate(files(m[1]))])
+        m = re.fullmatch(r"/dl/([0-9a-f]{40}|[0-9a-f]{64})(?:/(\d+))?", path)
+        if m:
+            return self.download(m[1]) if m[2] is None else self.download_one(m[1], int(m[2]))
         self.reply(404, {"error": "not found"})
 
     def do_POST(self):
@@ -156,8 +175,31 @@ class Handler(BaseHTTPRequestHandler):
             expiry = str(int(time.time()) + SESSION_SECONDS)
             cookie = "torrdo=%s.%s; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (expiry, sign(expiry), SESSION_SECONDS)
             return self.reply(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
+        if path == "/logout":
+            cookie = "torrdo=; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+            return self.reply(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
         if not self.authed():
             return self.reply(401, {"error": "login"})
+        if path in ("/api/pause", "/api/resume", "/api/delete"):
+            try:
+                req = json.loads(body)
+                h = req["hash"]
+            except (ValueError, KeyError, TypeError):
+                h = None
+            if not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", h):
+                return self.reply(400, {"error": "expected {\"hash\": ...}"})
+            if path == "/api/delete":
+                qbit_form("torrents/delete", hashes=h, deleteFiles="true" if req.get("deleteFiles") is True else "false")
+            else:
+                # qBittorrent 5 renamed pause/resume to stop/start; older versions only know the old names.
+                new, old = ("torrents/stop", "torrents/pause") if path == "/api/pause" else ("torrents/start", "torrents/resume")
+                try:
+                    qbit_form(new, hashes=h)
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:
+                        raise
+                    qbit_form(old, hashes=h)
+            return self.reply(200, {"ok": True})
         if path == "/api/add":
             ctype = self.headers.get("Content-Type", "")
             if not ctype.startswith("multipart/form-data"):
@@ -182,6 +224,26 @@ class Handler(BaseHTTPRequestHandler):
         if os.path.isfile(p):
             return self.send_file(p)
         self.reply(404, {"error": "files not found on disk"})
+
+    def download_one(self, h, index):
+        found = torrents(h)
+        if not found:
+            return self.reply(404, {"error": "no such torrent"})
+        t = found[0]
+        f = next((f for i, f in enumerate(files(h)) if f.get("index", i) == index), None)
+        if f is None:
+            return self.reply(404, {"error": "no such file"})
+        if f["progress"] < 1:
+            return self.reply(409, {"error": "not finished yet"})
+        # File names come from the torrent's metadata: never let one point outside the torrent's folder.
+        for base in (t.get("save_path"), t.get("download_path")):
+            if not base:
+                continue
+            root = os.path.realpath(base)
+            p = os.path.realpath(os.path.join(root, f["name"]))
+            if p.startswith(root + os.sep) and os.path.isfile(p):
+                return self.send_file(p)
+        self.reply(404, {"error": "file not found on disk"})
 
     def send_file(self, p):
         size = os.path.getsize(p)
