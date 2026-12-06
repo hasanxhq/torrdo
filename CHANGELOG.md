@@ -1,23 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-07)
+
+First release: a self-hosted iOS home-screen web app that drives qBittorrent on a seedbox and serves finished
+downloads to the phone. Python 3.8+ standard library only; deployment guide for Ultra.cc in the README.
 
 ### Added
-- iOS home-screen web app: log in, add magnet links, `.torrent` URLs or `.torrent` files, and watch progress.
-- Downloads of finished torrents: single files directly (resumable), folders as a streamed uncompressed zip.
-- Single-password login with a 30-day signed cookie, throttled to one guess per second.
-- Ultra.cc deployment guide in the README.
-- Pause, resume and remove torrents (optionally deleting their files), and log out.
-- Per-file downloads for finished folder torrents.
-- Redesigned app: cream and beige light theme, true-black dark theme, blue accents, All / Active / Done tabs.
-- User accounts: individual usernames and passwords (`server.py adduser|passwd|deluser|users`), replacing the
-  single `TORRDO_PASSWORD`. Torrents are tagged with the user who added them, shown in a new **Mine** tab.
-- Admin and regular users. Regular users only see and manage their own torrents (enforced by the server); admins see
-  everything and manage people under **Users**. **Mine** is the default tab.
+- Add torrents from magnet links, `.torrent` URLs or `.torrent` files, and watch their progress.
+- Save finished torrents to the device: single files directly (resumable), folders as a streamed uncompressed zip,
+  or each file of a folder on its own.
+- Pause, resume and remove torrents, optionally deleting their files.
+- User accounts with individual passwords (PBKDF2 hashes, 30-day signed cookies, one wrong guess per second).
+- Admin and regular users. Regular users only see and manage torrents they added (enforced by the server); admins
+  see everything and add, reset and remove people under **Users**.
 - First-run setup page that creates the admin account, guarded by a one-time code printed to the server log.
-  `server.py admin|unadmin <name>` changes a role from the command line.
-
-### Fixed
-- On iOS, **Save** from the home-screen app opened the file in a full-screen viewer with no way back. Saves now
-  open in the Safari app, which asks to download, using short-lived signed links (Safari doesn't share the app's
-  login), and files are always sent as plain downloads.
+- Command line user management: `server.py adduser|passwd|deluser|admin|unadmin <name>` and `users`.
+- **Mine** tab (the default) for each user's torrents; admins also get All, Active and Done.
+- Cream and beige light theme, true-black dark theme, blue accents.
+- On iOS, **Save** from the home-screen app opens the download in the Safari app (via `x-safari-https://` and
+  short-lived signed links), since the home-screen app can't save large files itself.
