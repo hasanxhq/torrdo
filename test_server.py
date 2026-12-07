@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -35,6 +36,20 @@ FILES = {FOLDER: [
     {"index": 3, "name": "../../../../etc/passwd", "size": 1, "progress": 1},  # hostile metadata
 ]}
 posted = []
+PLUGINS = [
+    {"name": "prowlarr", "fullName": "Prowlarr", "enabled": True, "supportedCategories": [{"id": "all"}, {"id": "movies"}]},
+    {"name": "yts", "fullName": "YTS", "enabled": True, "supportedCategories": [{"id": "all"}]},
+    {"name": "mypornclub", "fullName": "MyPornClub", "enabled": True, "supportedCategories": [{"id": "all"}]},
+    {"name": "broken", "fullName": "Broken", "enabled": False, "supportedCategories": [{"id": "all"}]},
+]
+SEARCH_RESULTS = [
+    {"fileName": "Big Buck Bunny", "fileSize": 1000, "nbSeeders": 50, "nbLeechers": 2, "engineName": "Prowlarr",
+     "fileUrl": "http://127.0.0.1:9696/1/download?apikey=SECRETKEY&link=x", "siteUrl": "http://127.0.0.1:9696"},
+    {"fileName": "Junk", "fileSize": 1, "nbSeeders": 0, "nbLeechers": 0, "fileUrl": "javascript:alert(1)", "siteUrl": ""},
+    {"fileName": "Sintel", "fileSize": 2000, "nbSeeders": 9, "nbLeechers": 1, "siteUrl": "https://yts.example",
+     "fileUrl": "magnet:?xt=urn:btih:" + "d" * 40},
+]
+search_start_code = [200]
 
 
 class FakeQbit(BaseHTTPRequestHandler):
@@ -55,6 +70,12 @@ class FakeQbit(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.logged_in():
             return self.send(403, b"Forbidden")
+        if "/search/plugins" in self.path:
+            return self.send(200, json.dumps(PLUGINS).encode())
+        if "/search/results" in self.path:
+            off = int(self.path.partition("offset=")[2].partition("&")[0])
+            return self.send(200, json.dumps({"status": "Stopped", "total": len(SEARCH_RESULTS),
+                                              "results": SEARCH_RESULTS[off:]}).encode())
         if "/torrents/files" in self.path:
             h = self.path.partition("hash=")[2]
             return self.send(200, json.dumps(FILES[h]).encode()) if h in FILES else self.send(404, b"Not Found")
@@ -68,6 +89,9 @@ class FakeQbit(BaseHTTPRequestHandler):
         if not self.logged_in():
             return self.send(403, b"Forbidden")
         posted.append((self.path.rpartition("/api/v2/")[2], self.headers["Content-Type"], body))
+        if self.path.endswith("/search/start"):
+            code = search_start_code[0]
+            return self.send(code, b'{"id": 7}' if code == 200 else b"Conflict")
         if self.path.endswith(("/torrents/stop", "/torrents/start")):
             return self.send(404, b"Not Found")  # behave like qBittorrent 4.x
         self.send(200, b"Ok.")
@@ -910,6 +934,71 @@ class T(unittest.TestCase):
                "https://web.push.apple.com:8443/", "https://web.push.apple.com/\x00", "https://web.push.apple.com:x/"]
         self.assertTrue(all(server.push_allowed(u) for u in ok))
         self.assertFalse(any(server.push_allowed(u) for u in bad))
+
+    def test_search_setup_and_use(self):
+        admin = self.login("alice", "correct horse")
+        bob = self.login("bob", "battery staple")
+        if os.path.exists(server.SEARCH_FILE):
+            os.remove(server.SEARCH_FILE)
+        self.assertFalse(json.loads(req("GET", "/api/search", headers=bob)[1])["configured"])
+        self.assertEqual(req("POST", "/api/search/start", '{"query": "bunny"}', bob)[0].status, 409)
+        self.assertEqual(req("GET", "/api/search/plugins", headers=bob)[0].status, 403)
+        # first setup proposes everything but adult-looking plugins
+        info = json.loads(req("GET", "/api/search/plugins", headers=admin)[1])
+        on = {p["name"]: p["on"] for p in info["plugins"]}
+        self.assertEqual(on, {"prowlarr": True, "yts": True, "mypornclub": False, "broken": True})
+        self.assertFalse(next(p for p in info["plugins"] if p["name"] == "broken")["available"])
+        self.assertEqual(req("POST", "/api/search/plugins", '{"enabled": ["nope"]}', admin)[0].status, 400)
+        self.assertEqual(req("POST", "/api/search/plugins", '{"enabled": ["prowlarr"]}', bob)[0].status, 403)
+        self.assertEqual(req("POST", "/api/search/plugins", '{"enabled": ["prowlarr", "yts", "broken"]}', admin)[0].status, 200)
+        self.assertTrue(json.loads(req("GET", "/api/search", headers=bob)[1])["configured"])
+        # bob searches; only plugins that are on and enabled in qBittorrent run
+        del posted[:]
+        self.assertEqual(req("POST", "/api/search/start", '{"query": "  "}', bob)[0].status, 400)
+        r, body = req("POST", "/api/search/start", '{"query": "bunny", "category": "movies"}', bob)
+        sid = json.loads(body)["id"]
+        start = urllib.parse.parse_qs(next(b for p, _, b in posted if p == "search/start").decode())
+        self.assertEqual(start["plugins"], ["prowlarr|yts"])
+        self.assertEqual(start["category"], ["movies"])
+        r, body = req("GET", "/api/search/" + sid, headers=bob)
+        res = json.loads(body)
+        self.assertEqual([x["name"] for x in res["results"]], ["Big Buck Bunny", "Sintel"])  # junk URL dropped
+        self.assertEqual(res["results"][1]["source"], "yts.example")
+        self.assertNotIn(b"SECRETKEY", body)  # result URLs (with indexer keys) never reach the browser
+        self.assertNotIn(b"magnet:", body)
+        self.assertEqual(json.loads(req("GET", "/api/search/%s?offset=1" % sid, headers=bob)[1])["results"][0]["name"], "Sintel")
+        # nobody else can see or use bob's search
+        self.assertEqual(req("GET", "/api/search/" + sid, headers=admin)[0].status, 404)
+        self.assertEqual(req("POST", "/api/search/add", json.dumps({"id": sid, "index": 0}), admin)[0].status, 404)
+        self.assertEqual(req("POST", "/api/search/add", json.dumps({"id": sid, "index": 5}), bob)[0].status, 400)
+        self.assertEqual(req("POST", "/api/search/add", json.dumps({"id": sid, "index": True}), bob)[0].status, 400)
+        del posted[:]
+        self.assertEqual(req("POST", "/api/search/add", json.dumps({"id": sid, "index": 0}), bob)[0].status, 200)
+        path, ctype, body = posted[-1]
+        self.assertEqual(path, "torrents/add")
+        self.assertIn(b"apikey=SECRETKEY", body)
+        self.assertIn(b"torrdo-bob", body)
+        # a new search replaces the old one; stop frees it
+        sid2 = json.loads(req("POST", "/api/search/start", '{"query": "sintel"}', bob)[1])["id"]
+        self.assertEqual(req("GET", "/api/search/" + sid, headers=bob)[0].status, 404)
+        self.assertEqual(req("POST", "/api/search/stop", json.dumps({"id": sid2}), bob)[0].status, 200)
+        self.assertEqual(req("GET", "/api/search/" + sid2, headers=bob)[0].status, 404)
+        # qBittorrent busy
+        search_start_code[0] = 409
+        try:
+            r, body = req("POST", "/api/search/start", '{"query": "x"}', bob)
+            self.assertEqual(r.status, 409)
+            self.assertIn("Too many searches", json.loads(body)["error"])
+        finally:
+            search_start_code[0] = 200
+        # a plugin installed after setup arrives off and marked new
+        PLUGINS.append({"name": "newone", "fullName": "New One", "enabled": True, "supportedCategories": []})
+        try:
+            p = next(p for p in json.loads(req("GET", "/api/search/plugins", headers=admin)[1])["plugins"] if p["name"] == "newone")
+            self.assertEqual((p["on"], p["new"]), (False, True))
+        finally:
+            PLUGINS.pop()
+        os.remove(server.SEARCH_FILE)
 
 
 if __name__ == "__main__":

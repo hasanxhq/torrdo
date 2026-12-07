@@ -9,6 +9,8 @@
 - Web push notifications (`Downloaded: <name>` and `Zip ready: <name>`) sent to the torrent's owner per subscribed
   device via the account menu → **Notifications**. Requires HTTPS, the optional `cryptography` package on the server
   (without it the switch is hidden), and on iPhone/iPad iOS/iPadOS 16.4+ opened from the Home Screen.
+- Search, through qBittorrent's search plugins, with category chips. Admins choose which plugins torr.do offers
+  (adult-looking ones start off, newly installed ones start off and marked new); result links stay on the server.
 
 ### Changed
 - The home screen is redesigned: one list with **All**, **Downloading** and **Ready** filters and counts, a speed

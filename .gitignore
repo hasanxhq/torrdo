@@ -10,3 +10,5 @@ vapid.pem
 push.json
 .push-*
 push.json.lock
+search.json
+.search-*

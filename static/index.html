@@ -307,6 +307,24 @@
     color: var(--text);
   }
   .add-submit { width: 100%; height: 48px; }
+  .icon-btn { width: 44px; height: 44px; padding: 0; border-radius: 22px; background: var(--track); color: var(--text);
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .search-form { display: flex; gap: 8px; }
+  .search-form input { flex: 1; min-width: 0; height: 48px; font: inherit; font-size: 16px; padding: 0 14px;
+    border-radius: 12px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  .search-cats { display: flex; gap: 8px; overflow-x: auto; margin: 12px 0 4px; padding-bottom: 4px; }
+  .search-cats button { flex-shrink: 0; min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 14px;
+    font-weight: 600; background: var(--track); color: var(--text); }
+  .search-cats button[aria-checked="true"] { background: var(--accent); color: var(--btn-primary-fg); }
+  .search-status { min-height: 1.4em; margin: 8px 0; font-size: 14px; color: var(--text-secondary); }
+  .search-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .search-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .search-row:last-child { border-bottom: none; }
+  .search-name { font-weight: 600; overflow-wrap: anywhere; }
+  .search-add { padding: 0 16px; font-weight: 600; flex-shrink: 0; }
+  .sources-msg { margin: 0 0 12px; font-size: 15px; color: var(--text-secondary); }
+  #sourcesList .row-body { gap: 2px; }
+  .sources-save { width: 100%; height: 48px; margin-top: 16px; }
   .sheet-divider {
     display: flex;
     align-items: center;
@@ -649,6 +667,7 @@
         <button type="button" role="radio" data-scope="mine" id="scopeMine" aria-checked="true"></button>
         <button type="button" role="radio" data-scope="all" aria-checked="false">admin</button>
       </div>
+      <button type="button" class="icon-btn" id="searchBtn" aria-label="Search" aria-haspopup="dialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
       <button type="button" class="avatar" id="avatarBtn" aria-haspopup="dialog"></button>
     </div>
   </header>
@@ -720,6 +739,38 @@
   </form>
 </dialog>
 
+<dialog class="sheet" tabindex="-1" id="searchSheet" aria-labelledby="searchTitle">
+  <div class="sheet-grip" aria-hidden="true"></div>
+  <div class="sheet-head">
+    <h2 id="searchTitle">Search</h2>
+    <button type="button" class="btn-text" data-close>Done</button>
+  </div>
+  <div id="searchNotSetUp" class="hidden">
+    <p class="sources-msg" id="searchNotSetUpMsg"></p>
+    <button type="button" class="btn-primary sources-save" id="searchSetupBtn">Set up search</button>
+  </div>
+  <form id="searchForm" class="hidden" role="search">
+    <div class="search-form">
+      <input type="search" id="searchInput" placeholder="Search torrents" aria-label="Search torrents" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false">
+      <button type="submit" class="btn-primary">Search</button>
+    </div>
+    <div class="search-cats" id="searchCats" role="radiogroup" aria-label="Category"></div>
+  </form>
+  <p class="search-status" id="searchStatus" aria-live="polite"></p>
+  <ul class="search-results" id="searchResults"></ul>
+</dialog>
+
+<dialog class="sheet" tabindex="-1" id="sourcesSheet" aria-labelledby="sourcesTitle">
+  <div class="sheet-grip" aria-hidden="true"></div>
+  <div class="sheet-head">
+    <h2 id="sourcesTitle">Search sources</h2>
+    <button type="button" class="btn-text" data-close>Cancel</button>
+  </div>
+  <p class="sources-msg" id="sourcesMsg"></p>
+  <div class="sheet-list" id="sourcesList" role="group" aria-label="Search plugins"></div>
+  <button type="button" class="btn-primary sources-save hidden" id="sourcesSave">Save</button>
+</dialog>
+
 <dialog class="sheet" tabindex="-1" id="accountSheet" aria-labelledby="whoami">
   <div class="sheet-grip" aria-hidden="true"></div>
   <div class="sheet-head">
@@ -731,6 +782,7 @@
   </div>
   <div class="sheet-list" role="group" aria-label="Account">
     <button type="button" class="sheet-row hidden" id="usersBtn">Users</button>
+    <button type="button" class="sheet-row hidden" id="sourcesBtn">Search sources</button>
     <button type="button" class="sheet-row push-switch-row hidden" id="pushSwitch" role="switch" aria-checked="false">
       Notifications
       <span class="push-toggle" aria-hidden="true"></span>
@@ -831,6 +883,11 @@ function resetSessionState() {
   ui.pushAvailable = false;
   ui.pushKey = "";
   usersCache = [];
+  search.gen++;  // stops polling
+  Object.assign(search, { id: null, results: [], status: "", added: new Set(), configured: false });
+  $("searchResults").replaceChildren();
+  $("searchStatus").textContent = "";
+  $("searchInput").value = "";
   speedHistory = [];
   for (const d of document.querySelectorAll("dialog.sheet")) if (d.open) d.close();
   $("detailBody").replaceChildren();
@@ -943,6 +1000,7 @@ async function unsubscribePush() {
 
 function applyRoleUI() {
   $("usersBtn").classList.toggle("hidden", !ui.admin);
+  $("sourcesBtn").classList.toggle("hidden", !ui.admin);
   if (ui.me) $("accountRole").textContent = ui.admin ? "Admin" : "User";
   $("scopeSwitch").classList.toggle("hidden", !ui.admin || ui.view !== "torrents");
   $("scopeMine").textContent = ui.me || "";
@@ -2109,6 +2167,232 @@ document.querySelectorAll("#filterBar button").forEach(btn => {
   btn.addEventListener("click", () => setFilter(btn.dataset.filter));
 });
 syncFilterButtons();
+// --- search: qBittorrent's search plugins, the ones the admin turned on. Result links stay on the server. ---
+const search = { id: null, results: [], status: "", category: "all", gen: 0, added: new Set(), configured: false };
+const CATEGORY_LABELS = { all: "All", movies: "Movies", tv: "TV", music: "Music", games: "Games",
+  software: "Software", books: "Books", anime: "Anime" };
+
+function renderSearchCategories() {
+  const bar = $("searchCats");
+  bar.replaceChildren(...Object.keys(CATEGORY_LABELS).map(c => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", c === search.category ? "true" : "false");
+    b.dataset.cat = c;
+    b.textContent = CATEGORY_LABELS[c];
+    return b;
+  }));
+}
+
+function renderSearchResults() {
+  const list = $("searchResults");
+  const items = [...search.results].sort((a, b) => b.seeders - a.seeders);
+  list.replaceChildren(...items.map(r => {
+    const li = document.createElement("li");
+    li.className = "search-row";
+    const body = document.createElement("div");
+    body.className = "row-body";
+    const name = document.createElement("span");
+    name.className = "search-name";
+    name.textContent = r.name;
+    const meta = document.createElement("span");
+    meta.className = "row-meta";
+    meta.textContent = [size(r.size), r.seeders + (r.seeders === 1 ? " seeder" : " seeders"), r.source].filter(Boolean).join(" · ");
+    body.append(name, meta);
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "btn-secondary search-add";
+    const done = search.added.has(r.i);
+    add.textContent = done ? "Added" : "Add";
+    add.disabled = done;
+    add.setAttribute("aria-label", (done ? "Added: " : "Add ") + r.name);
+    add.dataset.index = r.i;
+    li.append(body, add);
+    return li;
+  }));
+  const n = search.results.length;
+  $("searchStatus").textContent = search.status === "Running"
+    ? "Searching… " + (n ? n + (n === 1 ? " result" : " results") : "")
+    : search.id ? (n ? n + (n === 1 ? " result" : " results") : "Nothing found") : "";
+}
+
+async function openSearch() {
+  const gen = sessionGen;
+  openSheet($("searchSheet"));
+  renderSearchCategories();
+  try {
+    const info = await (await api("api/search")).json();
+    if (gen !== sessionGen) return;
+    search.configured = info.configured;
+  } catch (e) {
+    if (gen !== sessionGen || e.message === "login") return;
+    toast(e.message);
+  }
+  $("searchForm").classList.toggle("hidden", !search.configured);
+  $("searchNotSetUp").classList.toggle("hidden", search.configured);
+  $("searchNotSetUpMsg").textContent = ui.admin
+    ? "Choose which of qBittorrent's search plugins torr.do offers. Everyone can search once you save."
+    : "Search isn't set up yet. Ask an admin to turn it on.";
+  $("searchSetupBtn").classList.toggle("hidden", !ui.admin);
+  if (search.configured) $("searchInput").focus();
+}
+
+async function pollSearch(myGen) {
+  while (myGen === search.gen && search.status === "Running" && $("searchSheet").open) {
+    await new Promise(r => setTimeout(r, 1500));
+    if (myGen !== search.gen) return;
+    try {
+      const res = await (await api("api/search/" + search.id + "?offset=" + search.results.length)).json();
+      if (myGen !== search.gen) return;
+      search.results.push(...res.results);
+      search.status = res.status;
+    } catch (e) {
+      if (myGen !== search.gen || e.message === "login") return;
+      search.status = "Stopped";
+      toast(e.message);
+    }
+    renderSearchResults();
+  }
+}
+
+$("searchForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const query = $("searchInput").value.trim();
+  if (!query) return;
+  const myGen = ++search.gen;
+  const gen = sessionGen;
+  Object.assign(search, { id: null, results: [], status: "Running", added: new Set() });
+  renderSearchResults();
+  $("searchInput").blur();  // put the iOS keyboard away so the results show
+  try {
+    const res = await (await api("api/search/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, category: search.category }),
+    })).json();
+    if (gen !== sessionGen || myGen !== search.gen) return;
+    search.id = res.id;
+    renderSearchResults();
+    void pollSearch(myGen);
+  } catch (err) {
+    if (gen !== sessionGen || myGen !== search.gen) return;
+    search.status = "";
+    renderSearchResults();
+    if (err.message !== "login") toast(err.message);
+  }
+});
+
+$("searchCats").addEventListener("click", e => {
+  const b = e.target.closest("button[data-cat]");
+  if (!b) return;
+  search.category = b.dataset.cat;
+  renderSearchCategories();
+  if ($("searchInput").value.trim()) $("searchForm").requestSubmit();
+});
+
+$("searchResults").addEventListener("click", async e => {
+  const b = e.target.closest("button.search-add");
+  if (!b || b.disabled) return;
+  const i = Number(b.dataset.index);
+  const gen = sessionGen;
+  b.disabled = true;
+  try {
+    await api("api/search/add", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: search.id, index: i }),
+    });
+    if (gen !== sessionGen) return;
+    search.added.add(i);
+    renderSearchResults();
+    toast("Added");
+    refresh();
+  } catch (err) {
+    if (gen !== sessionGen) return;
+    b.disabled = false;
+    if (err.message !== "login") toast(err.message);
+  }
+});
+
+$("searchBtn").addEventListener("click", () => openSearch());
+$("searchSetupBtn").addEventListener("click", () => { closeSheet($("searchSheet")); openSources(); });
+$("sourcesBtn").addEventListener("click", () => { closeSheet($("accountSheet")); openSources(); });
+
+// Admins choose which plugins torr.do offers; qBittorrent's own plugin settings are left alone.
+async function openSources() {
+  const gen = sessionGen;
+  openSheet($("sourcesSheet"));
+  $("sourcesList").replaceChildren();
+  $("sourcesMsg").textContent = "Checking qBittorrent…";
+  $("sourcesSave").classList.add("hidden");
+  try {
+    const info = await (await api("api/search/plugins")).json();
+    if (gen !== sessionGen) return;
+    if (!info.plugins.length) {
+      $("sourcesMsg").textContent = "qBittorrent has no search plugins. Install them in qBittorrent's Web UI " +
+        "(Search tab → Search plugins); qBittorrent needs Python 3 on its machine to run them.";
+      return;
+    }
+    $("sourcesMsg").textContent = info.configured
+      ? "Search sources everyone can use. Plugins installed later start off."
+      : "Choose which of qBittorrent's search plugins torr.do offers. Everyone can search once you save.";
+    $("sourcesList").replaceChildren(...info.plugins.map(p => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "sheet-row push-switch-row";
+      row.setAttribute("role", "switch");
+      row.setAttribute("aria-checked", p.on && p.available ? "true" : "false");
+      row.dataset.name = p.name;
+      row.disabled = !p.available;
+      const text = document.createElement("span");
+      text.className = "row-body";
+      const label = document.createElement("span");
+      label.textContent = p.label + (p.new ? " · New" : "");
+      const meta = document.createElement("span");
+      meta.className = "row-meta";
+      meta.textContent = p.available ? p.categories.filter(c => c !== "all").map(c => CATEGORY_LABELS[c] || c).join(", ") || "All"
+        : "Turned off in qBittorrent";
+      text.append(label, meta);
+      const sw = document.createElement("span");
+      sw.className = "push-toggle";
+      sw.setAttribute("aria-hidden", "true");
+      row.append(text, sw);
+      return row;
+    }));
+    $("sourcesSave").classList.remove("hidden");
+  } catch (e) {
+    if (gen !== sessionGen || e.message === "login") return;
+    $("sourcesMsg").textContent = e.message;
+  }
+}
+
+$("sourcesList").addEventListener("click", e => {
+  const row = e.target.closest("button[role=switch]");
+  if (row && !row.disabled) row.setAttribute("aria-checked", row.getAttribute("aria-checked") === "true" ? "false" : "true");
+});
+
+$("sourcesSave").addEventListener("click", async () => {
+  const gen = sessionGen;
+  const enabled = [...$("sourcesList").querySelectorAll("button[aria-checked=true]")].map(r => r.dataset.name);
+  $("sourcesSave").disabled = true;
+  try {
+    await api("api/search/plugins", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    if (gen !== sessionGen) return;
+    closeSheet($("sourcesSheet"));
+    toast(enabled.length ? "Search sources saved" : "Search is off: no sources on");
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+  } finally {
+    $("sourcesSave").disabled = false;
+  }
+});
+
 $("addFab").addEventListener("click", () => openAdd());
 $("avatarBtn").addEventListener("click", () => openAccount());
 

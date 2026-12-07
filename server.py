@@ -275,6 +275,11 @@ def build_add_form(body, ctype, tag):
     if not fields:
         return None
     fields.append(("tags", None, tag.encode()))
+    return multipart(fields)
+
+
+def multipart(fields):
+    """[(name, filename or None, bytes)] -> (body, content_type) for qBittorrent's torrents/add."""
     boundary = "torrdo-" + secrets.token_hex(16)
     out = []
     for name, filename, data in fields:
@@ -525,6 +530,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(403, {"error": "Admins only"})
             count, size = zip_storage()
             return self.reply(200, {"count": count, "bytes": size})
+        if path == "/api/search":
+            return self.reply(200, {"configured": load_search_settings()["configured"], "categories": SEARCH_CATEGORIES})
+        if path == "/api/search/plugins":
+            if not admin:
+                return self.reply(403, {"error": "Admins only"})
+            configured, plugins = search_plugins()
+            return self.reply(200, {"configured": configured, "plugins": plugins})
+        m = re.fullmatch(r"/api/search/([0-9a-f]{16})", path)
+        if m:
+            job = self.my_search(user, m[1])
+            if not job:
+                return self.reply(404, {"error": "That search has ended"})
+            poll_search(job)
+            try:
+                offset = max(0, int(urllib.parse.parse_qs(url.query).get("offset", ["0"])[0]))
+            except ValueError:
+                offset = 0
+            return self.reply(200, {"status": job["status"], "total": len(job["results"]),
+                                    "results": job["results"][offset:]})
         if path == "/api/push":
             return self.reply(200, {"available": vapid_key is not None, "key": vapid_public() if vapid_key else ""})
         if path == "/api/users":
@@ -600,6 +624,8 @@ class Handler(BaseHTTPRequestHandler):
         self._user = user
         if path.startswith("/api/users"):
             return self.manage_users(user, path, req, name, text("password"))
+        if path.startswith("/api/search/"):
+            return self.manage_search(user, path, req)
         if path.startswith("/api/push/"):
             return self.manage_push(user, path, req)
         if path == "/api/zips/clear":
@@ -644,6 +670,52 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, {"error": "qBittorrent could not add that"})
             return self.reply(200, {"ok": True})
         self.reply(404, {"error": "not found"})
+
+    def my_search(self, user, sid):
+        with search_lock:
+            job = searches.get(sid)
+        return job if job and job["user"] == user else None
+
+    def manage_search(self, user, path, req):
+        if path == "/api/search/plugins":
+            if not is_admin(user):
+                return self.reply(403, {"error": "Admins only"})
+            names = {p["name"] for p in search_plugins()[1]}
+            enabled = req.get("enabled")
+            if not isinstance(enabled, list) or not all(isinstance(n, str) and n in names for n in enabled):
+                return self.reply(400, {"error": "expected {\"enabled\": [plugin names]}"})
+            save_search_settings({"configured": True, "enabled": sorted(set(enabled)), "known": sorted(names)})
+            log.info("search sources saved by user=%s on=%d of %d", user, len(set(enabled)), len(names))
+            return self.reply(200, {"ok": True})
+        if path == "/api/search/start":
+            query = req.get("query").strip() if isinstance(req.get("query"), str) else ""
+            category = req.get("category") if req.get("category") in SEARCH_CATEGORIES else "all"
+            if not 1 <= len(query) <= 200:
+                return self.reply(400, {"error": "Type something to search for"})
+            try:
+                return self.reply(200, {"id": start_search(user, query, category)})
+            except SearchError as e:
+                return self.reply(409, {"error": str(e)})
+        sid = req.get("id") if isinstance(req.get("id"), str) else ""
+        job = self.my_search(user, sid)
+        if path == "/api/search/stop":
+            if job:
+                drop_search(sid)
+            return self.reply(200, {"ok": True})
+        if path == "/api/search/add":
+            i = req.get("index")
+            if not job:
+                return self.reply(404, {"error": "That search has ended. Search again."})
+            with job["lock"]:
+                url = job["urls"][i] if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(job["urls"]) else None
+            if url is None:
+                return self.reply(400, {"error": "expected {\"id\": ..., \"index\": n}"})
+            form = multipart([("urls", None, url.encode()), ("tags", None, tag_for(user).encode())])
+            if qbit("torrents/add", form[0], {"Content-Type": form[1]}).strip() == b"Fails.":
+                return self.reply(400, {"error": "qBittorrent could not add that"})
+            log.info("search add user=%s", user)
+            return self.reply(200, {"ok": True})
+        return self.reply(404, {"error": "not found"})
 
     def manage_push(self, user, path, req):
         if path == "/api/push/unsubscribe":
@@ -1277,6 +1349,124 @@ def watch_loop():
         except Exception as e:  # qBittorrent down or restarting: try again next round
             log.debug("push watch: %s", e)
         time.sleep(WATCH_SECONDS)
+
+
+# --- search: runs qBittorrent's own search plugins; the admin picks which ones torr.do offers (search.json) ---
+SEARCH_FILE = os.path.join(DATA_DIR, "search.json")
+SEARCH_CATEGORIES = ("all", "movies", "tv", "music", "games", "software", "books", "anime")
+ADULT_RE = re.compile(r"porn|xxx|adult|sukebei|hentai", re.IGNORECASE)  # proposed off on first setup
+SEARCH_TTL = 600  # a search nobody has polled for this long is stopped and forgotten
+SEARCH_MAX_RESULTS = 500
+searches = {}  # our id -> {"qid", "user", "results", "urls", "status", "seen", "lock"}; result URLs never leave the server
+search_lock = threading.Lock()
+
+
+class SearchError(Exception):
+    """A search problem worth showing the user as is."""
+
+
+def load_search_settings():
+    try:
+        with open(SEARCH_FILE) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {"configured": False, "enabled": [], "known": []}
+
+
+def save_search_settings(data):
+    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, prefix=".search-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, SEARCH_FILE)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def search_plugins():
+    """qBittorrent's plugins, each with whether torr.do offers it. Before setup, all but adult-looking ones are
+    proposed on; after setup, plugins installed since arrive off and marked new."""
+    s = load_search_settings()
+    out = []
+    for p in json.loads(qbit("search/plugins")):
+        name, label = p.get("name", ""), p.get("fullName") or p.get("name", "")
+        new = s["configured"] and name not in s["known"]
+        on = (name in s["enabled"]) if s["configured"] else not ADULT_RE.search(name + " " + label)
+        out.append({"name": name, "label": label, "on": on and not new, "new": new,
+                    "available": bool(p.get("enabled", True)),
+                    "categories": [c.get("id") if isinstance(c, dict) else c for c in p.get("supportedCategories", [])]})
+    return s["configured"], out
+
+
+def drop_search(sid):
+    """Forget a search and free its slot in qBittorrent (it runs only a few searches at once)."""
+    with search_lock:
+        job = searches.pop(sid, None)
+    if job:
+        for action in ("search/stop", "search/delete"):
+            try:
+                qbit_form(action, id=job["qid"])
+            except Exception as e:  # already finished or qBittorrent restarted: nothing left to free
+                log.debug("%s %s: %s", action, job["qid"], e)
+
+
+def sweep_searches(user=None):
+    """Drop searches left unpolled for SEARCH_TTL, and all of `user`'s (one search per user at a time)."""
+    now = time.monotonic()
+    with search_lock:
+        old = [sid for sid, j in searches.items() if now - j["seen"] > SEARCH_TTL or j["user"] == user]
+    for sid in old:
+        drop_search(sid)
+
+
+def start_search(user, query, category):
+    configured, plugins = search_plugins()
+    if not configured:
+        raise SearchError("Search isn't set up yet")
+    names = [p["name"] for p in plugins if p["on"] and p["available"]]
+    if not names:
+        raise SearchError("No search sources are turned on")
+    sweep_searches(user)
+    try:
+        qid = json.loads(qbit_form("search/start", pattern=query, plugins="|".join(names), category=category))["id"]
+    except urllib.error.HTTPError as e:
+        if e.code == 409:
+            raise SearchError("Too many searches are running. Try again in a moment.")
+        raise
+    sid = secrets.token_hex(8)
+    with search_lock:
+        searches[sid] = {"qid": qid, "user": user, "results": [], "urls": [], "status": "Running",
+                         "seen": time.monotonic(), "lock": threading.Lock()}
+    log.info("search started user=%s plugins=%d", user, len(names))
+    return sid
+
+
+def poll_search(job):
+    """Fetch results qBittorrent found since the last poll; keeps their URLs server side."""
+    with job["lock"]:
+        job["seen"] = time.monotonic()
+        if job["status"] != "Running":
+            return
+        try:
+            data = json.loads(qbit("search/results?id=%d&offset=%d&limit=%d" % (
+                job["qid"], len(job["results"]) + job.get("skipped", 0), SEARCH_MAX_RESULTS)))
+        except urllib.error.HTTPError as e:
+            if e.code not in (404, 409):
+                raise
+            job["status"] = "Stopped"  # qBittorrent forgot it (restart) or dropped it
+            return
+        for r in data.get("results", []):
+            url = r.get("fileUrl") or ""
+            if len(job["results"]) >= SEARCH_MAX_RESULTS or not re.match(r"(magnet:|https?://)", url):
+                job["skipped"] = job.get("skipped", 0) + 1
+                continue
+            job["urls"].append(url)
+            job["results"].append({
+                "i": len(job["results"]), "name": str(r.get("fileName") or ""), "size": r.get("fileSize") or 0,
+                "seeders": r.get("nbSeeders") or 0, "leechers": r.get("nbLeechers") or 0,
+                "source": str(r.get("engineName") or urllib.parse.urlsplit(r.get("siteUrl") or "").hostname or "")})
+        job["status"] = "Stopped" if len(job["results"]) >= SEARCH_MAX_RESULTS else data.get("status", "Stopped")
 
 
 def make_server(host=HOST, port=PORT):
