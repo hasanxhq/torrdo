@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 (2026-12-07)
+
+### Changed
+- New app icon: a lilac download arrow landing on a dot (the "." in torr.do) on black, replacing the plain
+  blue arrow. Re-add torr.do to the Home Screen to pick it up.
+
 ## 0.2.0 (2026-12-07)
 
 ### Added
