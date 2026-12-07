@@ -2230,6 +2230,10 @@ async function openSearch() {
     toast(e.message);
     return;
   }
+  if (!search.configured) {
+    $("searchResults").replaceChildren();
+    $("searchStatus").textContent = "";
+  }
   $("searchForm").classList.toggle("hidden", !search.configured);
   $("searchNotSetUp").classList.toggle("hidden", search.configured);
   $("searchNotSetUpMsg").textContent = ui.admin
@@ -2309,25 +2313,27 @@ $("searchResults").addEventListener("click", async e => {
   if (!b || b.disabled) return;
   const i = Number(b.dataset.index);
   const gen = sessionGen;
+  const myGen = search.gen;  // the poll loop re-renders rows, so work from state, not this button
   search.adding.add(i);
-  b.disabled = true;
+  renderSearchResults();
   try {
     await api("api/search/add", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: search.id, index: i }),
     });
-    if (gen !== sessionGen) return;
+    if (gen !== sessionGen || myGen !== search.gen) return;
     search.added.add(i);
-    renderSearchResults();
     toast("Added");
     refresh();
   } catch (err) {
-    if (gen !== sessionGen) return;
-    b.disabled = false;
+    if (gen !== sessionGen || myGen !== search.gen) return;
     if (err.message !== "login") toast(err.message);
   } finally {
-    search.adding.delete(i);
+    if (gen === sessionGen && myGen === search.gen) {
+      search.adding.delete(i);
+      renderSearchResults();
+    }
   }
 });
 

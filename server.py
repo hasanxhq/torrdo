@@ -1365,6 +1365,7 @@ SEARCH_TTL = 600  # a search nobody has polled for this long is stopped and forg
 SEARCH_MAX_RESULTS = 500
 searches = {}  # our id -> {"qid", "user", "results", "urls", "status", "seen", "lock"}; result URLs never leave the server
 search_lock = threading.Lock()
+search_start_lock = threading.Lock()  # so two starts at once can't leave a user with two running searches
 
 
 class SearchError(Exception):
@@ -1401,7 +1402,7 @@ def search_plugins():
         on = (name in s["enabled"]) if s["configured"] else not ADULT_RE.search(name + " " + label)
         out.append({"name": name, "label": label, "on": on and not new, "new": new,
                     "available": bool(p.get("enabled", True)),
-                    "categories": [c.get("id") if isinstance(c, dict) else c for c in p.get("supportedCategories", [])]})
+                    "categories": [c.get("id") if isinstance(c, dict) else c for c in p.get("supportedCategories") or []]})
     return s["configured"], out
 
 
@@ -1433,19 +1434,27 @@ def start_search(user, query, category):
     names = [p["name"] for p in plugins if p["on"] and p["available"]]
     if not names:
         raise SearchError("No search sources are turned on")
-    sweep_searches(user)
-    try:
-        qid = json.loads(qbit_form("search/start", pattern=query, plugins="|".join(names), category=category))["id"]
-    except urllib.error.HTTPError as e:
-        if e.code == 409:
-            raise SearchError("Too many searches are running. Try again in a moment.")
-        raise
-    sid = secrets.token_hex(8)
-    with search_lock:
-        searches[sid] = {"qid": qid, "user": user, "results": [], "urls": [], "status": "Running",
-                         "seen": time.monotonic(), "lock": threading.Lock()}
+    with search_start_lock:
+        sweep_searches(user)
+        try:
+            qid = json.loads(qbit_form("search/start", pattern=query, plugins="|".join(names), category=category))["id"]
+        except urllib.error.HTTPError as e:
+            if e.code == 409:
+                raise SearchError("Too many searches are running. Try again in a moment.")
+            raise
+        sid = secrets.token_hex(8)
+        with search_lock:
+            searches[sid] = {"qid": qid, "user": user, "results": [], "urls": [], "status": "Running",
+                             "seen": time.monotonic(), "lock": threading.Lock()}
     log.info("search started user=%s plugins=%d", user, len(names))
     return sid
+
+
+def site_host(url):
+    try:
+        return urllib.parse.urlsplit(url if isinstance(url, str) else "").hostname or ""
+    except ValueError:
+        return ""
 
 
 def poll_search(job):
@@ -1463,8 +1472,8 @@ def poll_search(job):
             job["status"] = "Stopped"  # qBittorrent forgot it (restart) or dropped it
             return
         for r in data.get("results", []):
-            url = r.get("fileUrl") or ""
-            if len(job["results"]) >= SEARCH_MAX_RESULTS or not re.match(r"(magnet:|https?://)", url):
+            url = r.get("fileUrl") if isinstance(r.get("fileUrl"), str) else ""
+            if len(job["results"]) >= SEARCH_MAX_RESULTS or not re.match(r"(magnet:|https?://)", url, re.IGNORECASE):
                 job["skipped"] = job.get("skipped", 0) + 1
                 continue
             job["urls"].append(url)
@@ -1472,7 +1481,7 @@ def poll_search(job):
                 "i": len(job["results"]), "name": str(r.get("fileName") or ""),  # qBittorrent uses -1 for unknown
                 "size": max(0, r.get("fileSize") or 0), "seeders": max(0, r.get("nbSeeders") or 0),
                 "leechers": max(0, r.get("nbLeechers") or 0),
-                "source": str(r.get("engineName") or urllib.parse.urlsplit(r.get("siteUrl") or "").hostname or "")})
+                "source": str(r.get("engineName") or site_host(r.get("siteUrl")))})
         job["status"] = "Stopped" if len(job["results"]) >= SEARCH_MAX_RESULTS else data.get("status", "Stopped")
 
 
