@@ -761,7 +761,9 @@ class T(unittest.TestCase):
             with self.assertLogs(server.log, level="WARNING") as cm:
                 self.assertEqual(req("GET", "/api/torrents", headers=self.cookie)[0].status, 502)
                 self.wait_logs(cm, lambda out: any("qbit torrents/info" in l for l in out))
-            self.assertTrue(any("qbit torrents/info" in line for line in cm.output))
+            qbit_warnings = [line for line in cm.output if "qbit torrents/info" in line]
+            self.assertEqual(len(qbit_warnings), 1)
+            self.assertFalse(any("request failed" in line for line in cm.output))
         finally:
             server.QBIT = old_qbit
 
