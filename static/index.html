@@ -1107,6 +1107,7 @@ function closeSheet(el) {
 }
 
 document.querySelectorAll("dialog.sheet").forEach(d => {
+  d.addEventListener("close", rehomeUpdateBar);  // Escape or a swipe closes without closeSheet()
   d.addEventListener("click", e => {
     const r = d.getBoundingClientRect();  // the backdrop counts as the dialog itself, so test the position
     // e.detail is 0 for keyboard-activated clicks, which report no position
