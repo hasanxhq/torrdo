@@ -581,6 +581,24 @@
     .toast { transition: none; }
   }
   .toast.show { opacity: 1; }
+  .update-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    background: var(--card);
+    border-top: 1px solid var(--border);
+    color: var(--text);
+    font-size: 15px;
+    box-shadow: 0 -4px 16px rgb(0 0 0 / 0.08);
+  }
+  .update-bar-reload { flex-shrink: 0; min-height: 44px; }
   .hidden { display: none !important; }
   #fileInput { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
   .users-panel { display: flex; flex-direction: column; gap: 12px; }
@@ -793,6 +811,10 @@
 </dialog>
 
 <div class="toast" id="toast" aria-live="polite"></div>
+<div class="update-bar hidden" id="updateBar" role="status">
+  <span>torr.do has been updated</span>
+  <button type="button" class="btn-primary update-bar-reload" id="updateReload">Reload</button>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -853,9 +875,38 @@ let torrentsCache = [];
 let toastTimer;
 let sessionGen = 0;
 let swReg = null;
+let torrdoBuildBaseline = null;
+let updateBarShown = false;
+
+function rehomeUpdateBar() {
+  const bar = $("updateBar");
+  if (bar.classList.contains("hidden")) return;
+  const host = [...document.querySelectorAll("dialog.sheet[open]")].pop() || document.body;
+  if (bar.parentNode !== host) host.append(bar);
+}
+
+function showUpdateBar() {
+  const bar = $("updateBar");
+  if (!updateBarShown) {
+    updateBarShown = true;
+    bar.classList.remove("hidden");
+  }
+  rehomeUpdateBar();
+}
+
+function noteTorrdoBuild(r) {
+  const build = r.headers.get("X-Torrdo-Build");
+  if (!build) return;
+  if (torrdoBuildBaseline === null) {
+    torrdoBuildBaseline = build;
+    return;
+  }
+  if (build !== torrdoBuildBaseline) showUpdateBar();
+}
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "X-Torrdo": "1", ...opts.headers } });
+  noteTorrdoBuild(r);
   if (r.status === 401 && path !== "login" && path !== "setup") {
     sessionGen++;
     resetSessionState();
@@ -1045,12 +1096,14 @@ function openSheet(el) {
   if (el.open) return;
   el.showModal();
   el.focus();  // focus the sheet itself, not its first button, so no focus ring shows on open
+  rehomeUpdateBar();
 }
 
 function closeSheet(el) {
   if (el.open) el.close();
   const t = $("toast");
   if (el.contains(t)) document.body.append(t);  // keep a toast shown just before closing visible
+  rehomeUpdateBar();
 }
 
 document.querySelectorAll("dialog.sheet").forEach(d => {
@@ -2417,6 +2470,7 @@ $("sourcesSave").addEventListener("click", async () => {
 
 $("addFab").addEventListener("click", () => openAdd());
 $("avatarBtn").addEventListener("click", () => openAccount());
+$("updateReload").addEventListener("click", () => location.reload());
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").then(reg => {
