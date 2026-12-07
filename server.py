@@ -74,7 +74,7 @@ def configure_logging(level=None):
         stream=sys.stderr,
         level=lvl,
         format="%(asctime)s %(levelname)s %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%S",
+        datefmt="%Y-%m-%dT%H:%M:%S%z",
         force=True,
     )
 
@@ -395,7 +395,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def log_message(self, format, *args):
-        log.warning(format, *args)
+        log.debug(format, *args)
 
     def send_response(self, code, message=None):
         self._status = code
@@ -483,7 +483,10 @@ class Handler(BaseHTTPRequestHandler):
             log.debug("tls error: %s", e)
             self.close_connection = True
         except (urllib.error.URLError, RuntimeError, OSError) as e:
-            log.warning("request failed: %s", e)
+            if isinstance(e, urllib.error.URLError):
+                log.debug("request failed: %s", e)
+            else:
+                log.warning("request failed: %s", e)
             try:
                 if self._status is None:  # after the headers, a JSON error would land inside the download
                     self.reply(502, {"error": "Server error: %s" % e})
