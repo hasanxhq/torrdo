@@ -14,17 +14,29 @@ finished files straight from qBittorrent's download folder.
 - **Users:** each person has their own username and password, stored as salted PBKDF2 hashes in `users.json` next to
   `server.py`. A login lasts 30 days, in an HttpOnly cookie. Wrong guesses are slowed to one per second. Changing a
   user's password or deleting them ends their sessions. **Log out** expires the cookie on that device only.
-- **Mine:** every torrent a user adds is tagged `torrdo-<username>` in qBittorrent, by the server (so nobody can add
-  under someone else's name). **Mine** is the default tab; admins also get All, Active and Done.
-- **Add:** magnet links, `.torrent` URLs, or `.torrent` files picked from the Files app.
+- **Home:** every torrent a user adds is tagged `torrdo-<username>` in qBittorrent, by the server (so nobody can add
+  under someone else's name). One screen shows them. The header has the title **torr.do** and, for admins only, a
+  two-button switch: the admin's own username for their torrents, **admin** for everyone's. Regular users only ever
+  see their own. A round avatar with the username's first letter opens **Users** (admins only) and **Log out**.
+- **Speed:** a card shows the total download speed in large type, the number of active torrents, and a small graph of
+  the speed over the last few minutes. The graph starts empty when the app opens and is kept in the page only.
+- **Filters:** **All**, **Downloading** (not finished, including paused and errored) and **Ready** (finished), each
+  with a count.
+- **Torrents:** each one is a row with a colored square holding its first letter (the color comes from the torrent's
+  hash, so it stays the same), the name, a progress bar and a state label: blue downloading, green ready, amber
+  paused, red error, pink fetching info. Finished torrents have a **Save** button, folders a button that opens their
+  details.
+- **Details:** tapping a row opens a sheet with the files (each with its own **Save**), the folder zip (**Prepare
+  zip** with progress, then **Save zip**), **Pause**/**Resume** and **Remove** (keep the files or delete them).
+- **Add:** the round violet **+** button at the bottom right opens a sheet with a box for magnet links or `.torrent`
+  URLs, a **Paste** button and **Choose .torrent files**.
 - **Download:** a single file is sent straight from disk and can resume. A folder is first zipped on the server
-  (**Prepare zip**, no compression, with progress on the card), then saved like a file, with a size and resume.
+  (**Prepare zip**, no compression, with progress in the sheet), then saved like a file, with a size and resume.
   Prepared zips live in `zips/` next to `server.py` (or `TORRDO_ZIPS`), take as much disk as the folder, and are
   deleted after a day without downloads or when the torrent is removed; admins can clear them all at once.
-  **Files** lists a finished folder's contents so each file can be saved on its own, with resume.
 - **Manage:** pause or resume a torrent, or remove it, either keeping its files on the seedbox or deleting them.
   Works with qBittorrent 4.x and 5.x.
-- **Look:** cream and beige in light mode, true black in dark mode, following the iPhone's setting.
+- **Look:** cream background and a serif title in light mode, true black in dark mode, following the iPhone's setting.
 - qBittorrent's credentials stay on the server and never reach the phone.
 
 ## Requirements
