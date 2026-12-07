@@ -81,10 +81,11 @@
   .header-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .scope { display: flex; padding: 3px; border-radius: 999px; background: var(--track); min-width: 0; }
   .scope button {
-    min-height: 38px;
+    min-height: 44px;
+    min-width: 44px;
     padding: 0 12px;
     border-radius: 999px;
-    color: var(--text-secondary);
+    color: var(--text);
     font-size: 13px;
     font-weight: 600;
     max-width: 9em;
@@ -757,6 +758,9 @@ function resetSessionState() {
   $("setupCode").value = "";
   $("whoami").textContent = "";
   $("avatarBtn").textContent = "";
+  $("avatarBtn").removeAttribute("aria-label");
+  $("scopeMine").textContent = "";
+  $("addForm").reset();
   torrentsCache = [];
 }
 
@@ -820,6 +824,7 @@ function syncFilterButtons() {
 function setScope(scope) {
   ui.scope = SCOPES.includes(scope) ? scope : "mine";
   localStorage.setItem(SCOPE_KEY, ui.scope);
+  speedHistory = [];  // the graph shows the visible torrents only
   syncFilterButtons();
   renderList();
 }
@@ -843,7 +848,8 @@ function closeSheet(el) {
 document.querySelectorAll("dialog.sheet").forEach(d => {
   d.addEventListener("click", e => {
     const r = d.getBoundingClientRect();  // the backdrop counts as the dialog itself, so test the position
-    const outside = e.target === d && (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right);
+    // e.detail is 0 for keyboard-activated clicks, which report no position
+    const outside = e.target === d && e.detail > 0 && (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right);
     if (outside || e.target.closest("[data-close]")) closeSheet(d);
   });
 });
@@ -900,6 +906,9 @@ function closeUsersPanel() {
 
 function toast(msg) {
   const el = $("toast");
+  // An open modal sheet sits in the top layer and would cover the toast, so show it inside the topmost sheet.
+  const host = [...document.querySelectorAll("dialog.sheet[open]")].pop() || document.body;
+  if (el.parentNode !== host) host.append(el);
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(toastTimer);
