@@ -1124,7 +1124,8 @@ def push_allowed(endpoint):
 def valid_subscription(sub):
     try:
         keys = sub["keys"]
-        if not (isinstance(sub["endpoint"], str) and push_allowed(sub["endpoint"]) and len(unb64u(keys["auth"])) == 16):
+        if not (isinstance(sub["endpoint"], str) and push_allowed(sub["endpoint"]) and len(unb64u(keys["auth"])) == 16
+                and len(unb64u(keys["p256dh"])) == 65):
             return False
         ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), unb64u(keys["p256dh"]))  # a real P-256 point
         return True
@@ -1163,8 +1164,10 @@ def editing_push():
 def push_subscribe(user, sub):
     sub = {"endpoint": sub["endpoint"], "keys": {"p256dh": sub["keys"]["p256dh"], "auth": sub["keys"]["auth"]}}
     with editing_push() as data:
-        for u in data:  # one device, one user: the last one to subscribe it
+        for u in list(data):  # one device, one user: the last one to subscribe it
             data[u] = [s for s in data[u] if s["endpoint"] != sub["endpoint"]]
+            if not data[u]:
+                del data[u]
         data[user] = (data.get(user, []) + [sub])[-PUSH_MAX_DEVICES:]
 
 
@@ -1210,7 +1213,7 @@ def send_push(user, title, body, tag):
                 subs = json.load(f).get(user, [])
         except FileNotFoundError:
             subs = []
-    payload = json.dumps({"title": title, "body": body, "tag": tag}).encode()
+    payload = json.dumps({"title": title, "body": body[:300], "tag": tag}).encode()  # stays in one 4 KB record
     sent = 0
     for sub in subs:
         if not push_allowed(sub["endpoint"]):
