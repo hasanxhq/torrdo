@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import os
+import re
 import socket
 import struct
 import tempfile
@@ -766,6 +767,143 @@ class T(unittest.TestCase):
             self.assertFalse(any("request failed" in line for line in cm.output))
         finally:
             server.QBIT = old_qbit
+
+    @unittest.skipIf(server.ec is None, "needs the cryptography package")
+    def test_push_end_to_end(self):
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+        self.assertTrue(server.init_push())
+        r, body = req("GET", "/api/push", headers=self.cookie)
+        info = json.loads(body)
+        self.assertTrue(info["available"])
+        self.assertEqual(len(server.unb64u(info["key"])), 65)
+
+        got, codes = [], []
+
+        class FakePush(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                got.append((self.path, dict(self.headers), self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(codes.pop(0) if codes else 201)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        ps = ThreadingHTTPServer(("127.0.0.1", 0), FakePush)
+        threading.Thread(target=ps.serve_forever, daemon=True).start()
+        ua = ec.generate_private_key(ec.SECP256R1())
+        ua_pub = ua.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        auth = os.urandom(16)
+        endpoint = "http://127.0.0.1:%d/push/dev1" % ps.server_port
+        sub = {"endpoint": endpoint, "keys": {"p256dh": server.b64u(ua_pub), "auth": server.b64u(auth)}}
+        h = {"X-Torrdo": "1", **self.cookie}
+        # only real push services are accepted
+        self.assertEqual(req("POST", "/api/push/subscribe", json.dumps(sub), h)[0].status, 400)
+        self.assertEqual(req("POST", "/api/push/subscribe", '{"endpoint": 1}', h)[0].status, 400)
+        old_allowed = server.push_allowed
+        server.push_allowed = lambda e: e.startswith("http://127.0.0.1:")
+        try:
+            self.assertEqual(req("POST", "/api/push/subscribe", json.dumps(sub), h)[0].status, 200)
+            r, body = req("POST", "/api/push/test", "{}", h)
+            self.assertEqual(json.loads(body)["sent"], 1)
+            path, headers, enc = got[-1]
+            self.assertEqual(path, "/push/dev1")
+            self.assertEqual(headers["Content-Encoding"], "aes128gcm")
+            # VAPID: an ES256 JWT for this origin, signed by the key the app was given
+            m = re.fullmatch(r"vapid t=([^.]+)\.([^.]+)\.([^,]+), k=(.+)", headers["Authorization"])
+            self.assertEqual(m[4], info["key"])
+            claims = json.loads(server.unb64u(m[2]))
+            self.assertEqual(claims["aud"], "http://127.0.0.1:%d" % ps.server_port)
+            self.assertGreater(claims["exp"], time.time())
+            sig = server.unb64u(m[3])
+            pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), server.unb64u(m[4]))
+            pub.verify(encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")),
+                       (m[1] + "." + m[2]).encode(), ec.ECDSA(hashes.SHA256()))
+            # decrypt like a browser would (RFC 8291)
+            salt, idlen = enc[:16], enc[20]
+            as_pub, ct = enc[21:21 + idlen], enc[21 + idlen:]
+            shared = ua.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), as_pub))
+            kdf = lambda salt, info, n, ikm: HKDF(hashes.SHA256(), n, salt, info).derive(ikm)
+            ikm = kdf(auth, b"WebPush: info\0" + ua_pub + as_pub, 32, shared)
+            plain = AESGCM(kdf(salt, b"Content-Encoding: aes128gcm\0", 16, ikm)).decrypt(
+                kdf(salt, b"Content-Encoding: nonce\0", 12, ikm), ct, None)
+            self.assertEqual(json.loads(plain.rstrip(b"\2"))["title"], "Test notification")
+            # bob subscribing the same device takes it over; alice no longer gets pushes there
+            bob = self.login("bob", "battery staple")
+            req("POST", "/api/push/subscribe", json.dumps(sub), {"X-Torrdo": "1", **bob})
+            self.assertEqual(json.loads(req("POST", "/api/push/test", "{}", h)[1])["sent"], 0)
+            req("POST", "/api/push/unsubscribe", json.dumps({"endpoint": endpoint}), {"X-Torrdo": "1", **bob})
+            self.assertEqual(json.loads(req("POST", "/api/push/test", "{}", {"X-Torrdo": "1", **bob})[1])["sent"], 0)
+            # a device the push service says is gone is forgotten
+            req("POST", "/api/push/subscribe", json.dumps(sub), h)
+            codes.append(410)
+            self.assertEqual(json.loads(req("POST", "/api/push/test", "{}", h)[1])["sent"], 0)
+            with open(server.PUSH_FILE) as f:
+                self.assertNotIn("alice", json.load(f))
+        finally:
+            server.push_allowed = old_allowed
+            ps.shutdown()
+
+    @unittest.skipIf(server.ec is None, "needs the cryptography package")
+    def test_push_watch_zip_and_user_deletion(self):
+        server.init_push()
+        sent = []
+        old_send = server.send_push
+        server.send_push = lambda user, title, body, tag: sent.append((user, title, body, tag))
+
+        def wait_sent(n):
+            for _ in range(100):
+                if len(sent) >= n:
+                    return
+                time.sleep(0.02)
+
+        t = next(t for t in TORRENTS if t["hash"] == PARTIAL)
+        old_tags = t.get("tags")
+        try:
+            done = server.watch_finished(None)
+            self.assertEqual(sent, [])  # first poll only records
+            t["progress"], t["tags"] = 1, "torrdo-bob, torrdo-ghost"
+            done = server.watch_finished(done)
+            wait_sent(1)
+            self.assertEqual(sent, [("bob", "Downloaded", "Half", "done-" + PARTIAL)])
+            server.watch_finished(done)
+            time.sleep(0.1)
+            self.assertEqual(len(sent), 1)  # once only
+            server.notify_zip_ready(PARTIAL)
+            wait_sent(2)
+            self.assertEqual(sent[-1], ("bob", "Zip ready", "Half", "zip-" + PARTIAL))
+        finally:
+            server.send_push = old_send
+            t["progress"], t["tags"] = 0.5, old_tags
+        server.set_password("dave", "dave password")
+        server.push_subscribe("dave", {"endpoint": "https://web.push.apple.com/x",
+                                       "keys": {"p256dh": "a", "auth": "b"}})
+        server.delete_user("dave")
+        with open(server.PUSH_FILE) as f:
+            self.assertNotIn("dave", json.load(f))
+
+    def test_push_unavailable_without_key(self):
+        old = server.vapid_key
+        server.vapid_key = None
+        try:
+            h = {"X-Torrdo": "1", **self.cookie}
+            self.assertEqual(json.loads(req("GET", "/api/push", headers=self.cookie)[1]), {"available": False, "key": ""})
+            self.assertEqual(req("POST", "/api/push/subscribe", "{}", h)[0].status, 503)
+            self.assertEqual(req("POST", "/api/push/unsubscribe", "{}", h)[0].status, 200)
+        finally:
+            server.vapid_key = old
+
+    def test_push_allowed_hosts(self):
+        ok = ["https://web.push.apple.com/abc", "https://fcm.googleapis.com/fcm/send/x",
+              "https://updates.push.services.mozilla.com/wpush/v2/x", "https://db5p.notify.windows.com/w/?token=x"]
+        bad = ["http://web.push.apple.com/abc", "https://evil.com/web.push.apple.com", "https://push.apple.com.evil.com/",
+               "https://127.0.0.1/", "https://xpush.apple.com/"]
+        self.assertTrue(all(server.push_allowed(u) for u in ok))
+        self.assertFalse(any(server.push_allowed(u) for u in bad))
 
 
 if __name__ == "__main__":

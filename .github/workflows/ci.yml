@@ -16,6 +16,8 @@ jobs:
         python: ["3.8", "3"]  # oldest the seedbox may have, and latest
     steps:
       - uses: actions/checkout@v4
+      - if: matrix.python == '3'  # push notifications need it; 3.8 runs without, as a plain install would
+        run: pip install cryptography
       - run: python test_server.py
 
   main-pr-source:
