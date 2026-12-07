@@ -206,6 +206,29 @@ When the certificate renews, convert it again and run `systemctl --user restart 
 Open the address in Safari, then tap Share → **Add to Home Screen**. The home-screen app keeps its own cookies, so you
 log in once inside it.
 
+## Notifications
+
+torr.do can send push notifications when a torrent finishes (`Downloaded: <name>`) or a prepared zip finishes
+(`Zip ready: <name>`). They go only to the torrent's owner on each device they subscribed; admins also get only their
+own.
+
+Turn them on per device from the account menu → **Notifications**. On iPhone and iPad, this needs iOS/iPadOS 16.4 or
+later and the app opened from the Home Screen (Share → **Add to Home Screen**); notifications don't work in a Safari tab
+there.
+
+On the server, notifications need HTTPS (already required for the home-screen app) and the optional `cryptography`
+package:
+
+```bash
+python3 -m pip install --user cryptography
+```
+
+Or install your distro's `python3-cryptography` package, then restart torr.do. Without `cryptography`, everything else
+works and the **Notifications** switch is hidden.
+
+The server creates `vapid.pem` (signing key) and `push.json` (subscriptions) next to `users.json`. Keep `vapid.pem` with
+your backups: if it changes, every device must turn notifications off and on again.
+
 ## Logs
 
 torr.do writes `<ISO time> <LEVEL> <message>` to stderr, which systemd sends to the journal (`journalctl --user -u torrdo -f`,
