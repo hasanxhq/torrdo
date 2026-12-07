@@ -1,6 +1,6 @@
 # torr.do
 
-A small web app (PWA) you save to your iPhone's home screen. With it you can add torrents to qBittorrent and download
+A small web app (PWA) you save to your iPhone's home screen. With it you can add torrents to a remote qBittorrent instance and download
 finished ones to the phone: single files as they are, folders as a `.zip`.
 
 It's one Python file using only the standard library (Python 3.8+), with nothing to install. It runs on the same
