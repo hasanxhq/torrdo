@@ -245,6 +245,7 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+  .sheet:focus { outline: none; }
   .sheet::backdrop { background: rgb(0 0 0 / 0.35); }
   .sheet-grip { width: 40px; height: 5px; border-radius: 3px; background: var(--border); margin: 0 auto 10px; }
   .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
@@ -356,7 +357,9 @@
     appearance: none;
   }
   button.pill:disabled {
-    opacity: 0.65;
+    background: var(--track);
+    color: var(--text);
+    opacity: 1;  /* faded text on a tint falls under 4.5:1 */
     cursor: default;
   }
   .zip-row {
@@ -437,8 +440,8 @@
     border-top: 1px solid var(--border);
   }
   .confirm-box p { margin: 0; font-size: 14px; font-weight: 600; }
-  .confirm-btns { display: flex; flex-wrap: wrap; gap: 8px; }
-  .confirm-btns button { font-size: 14px; padding: 8px 10px; }
+  .confirm-btns { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+  .confirm-btns button { font-size: 15px; padding: 8px 4px; text-align: left; }
   .empty {
     text-align: center;
     padding: 32px 16px;
@@ -628,12 +631,12 @@
   </section>
 </main>
 
-<dialog class="sheet" id="detailSheet" aria-label="Torrent details">
+<dialog class="sheet" tabindex="-1" id="detailSheet" aria-label="Torrent details">
   <div class="sheet-grip" aria-hidden="true"></div>
   <div id="detailBody"></div>
 </dialog>
 
-<dialog class="sheet" id="addSheet" aria-labelledby="addSheetTitle">
+<dialog class="sheet" tabindex="-1" id="addSheet" aria-labelledby="addSheetTitle">
   <div class="sheet-grip" aria-hidden="true"></div>
   <div class="sheet-head">
     <h2 id="addSheetTitle">Add torrent</h2>
@@ -647,7 +650,7 @@
   </form>
 </dialog>
 
-<dialog class="sheet" id="accountSheet" aria-labelledby="whoami">
+<dialog class="sheet" tabindex="-1" id="accountSheet" aria-labelledby="whoami">
   <div class="sheet-grip" aria-hidden="true"></div>
   <div class="sheet-head">
     <h2 id="whoami"></h2>
@@ -831,7 +834,9 @@ function setFilter(filter) {
 
 // showModal() gives the sheet focus trapping, Escape to close and a backdrop; a tap on the backdrop closes it too.
 function openSheet(el) {
-  if (!el.open) el.showModal();
+  if (el.open) return;
+  el.showModal();
+  el.focus();  // focus the sheet itself, not its first button, so no focus ring shows on open
 }
 
 function closeSheet(el) {
