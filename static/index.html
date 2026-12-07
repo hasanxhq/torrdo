@@ -834,16 +834,6 @@ const SCOPE_KEY = "torrdo-scope";
 const FILTER_KEY = "torrdo-filter";
 const SCOPES = ["mine", "all"];
 const FILTERS = ["all", "downloading", "ready"];
-// The old Mine/All/Active/Done tab becomes a scope (whose torrents) plus a filter (which ones).
-(function migrateTab() {
-  const old = localStorage.getItem("torrdo-tab");
-  if (old === null) return;
-  const map = { mine: ["mine", "all"], all: ["all", "all"], active: ["all", "downloading"], done: ["all", "ready"] };
-  const [scope, filter] = map[old] || map.mine;
-  localStorage.setItem(SCOPE_KEY, scope);
-  localStorage.setItem(FILTER_KEY, filter);
-  localStorage.removeItem("torrdo-tab");
-})();
 // The server tags every torrent a user adds with that user's tag (from api/me); the "mine" scope filters on it.
 const isMine = t => !!ui.tag && (t.tags || "").split(",").some(tag => tag.trim() === ui.tag);
 const SPEED_SAMPLES = 100;  // one per 3 s poll: the last ~5 minutes

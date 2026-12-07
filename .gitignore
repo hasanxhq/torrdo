@@ -4,11 +4,9 @@
 __pycache__/
 users.json
 users.json.lock
-.users-*
 zips/
 vapid.pem
 push.json
-.push-*
 push.json.lock
 search.json
-.search-*
+.torrdo-*

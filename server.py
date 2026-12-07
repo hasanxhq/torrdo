@@ -29,7 +29,7 @@ import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.1.1"  # the only place the version lives
+__version__ = "0.2.0"  # the only place the version lives
 
 QBIT = os.environ.get("QBIT_URL", "http://127.0.0.1:8080").rstrip("/")
 QBIT_USER = os.environ.get("QBIT_USER", "")
@@ -115,12 +115,13 @@ def load_users():
         return {"secret": None, "users": {}}
 
 
-def save_users(data):
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(USERS_FILE)), prefix=".users-")  # created 0600
+def write_json(path, data):
+    """Replace a JSON file in one step, so a crash never leaves it half written. New files are 0600."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".torrdo-")
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(data, f, indent=1)
-        os.replace(tmp, USERS_FILE)
+        os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)
         raise
@@ -141,7 +142,7 @@ def editing_users():
         fcntl.flock(lock, fcntl.LOCK_EX)
         data = load_users()
         yield data
-        save_users(data)
+        write_json(USERS_FILE, data)
 
 
 def set_password(user, password, admin=None, exists=None):
@@ -222,14 +223,21 @@ def sign(user, expiry, data):
     return hmac.new(bytes.fromhex(data["secret"]), msg.encode(), hashlib.sha256).hexdigest()
 
 
-def session_user(cookie_header):
-    m = re.search(r"(?:^|;)\s*torrdo=([a-z0-9_-]{1,32})\.(\d{1,12})\.([0-9a-f]{64})", cookie_header or "")
+SIGNED_RE = r"([a-z0-9_-]{1,32})\.(\d{1,12})\.([0-9a-f]{64})"  # user.expiry.signature
+
+
+def check_signed(m, payload=lambda expiry: expiry):
+    """The user of a SIGNED_RE match if unexpired and signed over payload(expiry), else None."""
     if not m or int(m[2]) <= time.time():
         return None
     data = load_users()
     if m[1] not in data["users"] or not data.get("secret"):
         return None
-    return m[1] if hmac.compare_digest(m[3], sign(m[1], m[2], data)) else None
+    return m[1] if hmac.compare_digest(m[3], sign(m[1], payload(m[2]), data)) else None
+
+
+def session_user(cookie_header):
+    return check_signed(re.search(r"(?:^|;)\s*torrdo=" + SIGNED_RE, cookie_header or ""))
 
 
 # Download links carry their own short-lived signature, so they work where the session cookie isn't sent: iOS hands
@@ -242,13 +250,7 @@ def dl_token(user, h, data):
 
 
 def dl_token_user(token, h):
-    m = re.fullmatch(r"([a-z0-9_-]{1,32})\.(\d{1,12})\.([0-9a-f]{64})", token or "")
-    if not m or int(m[2]) <= time.time():
-        return None
-    data = load_users()
-    if m[1] not in data["users"] or not data.get("secret"):
-        return None
-    return m[1] if hmac.compare_digest(m[3], sign(m[1], "dl-%s-%s" % (h, m[2]), data)) else None
+    return check_signed(re.fullmatch(SIGNED_RE, token or ""), lambda expiry: "dl-%s-%s" % (h, expiry))
 
 
 def check_login(user, password):
@@ -544,7 +546,7 @@ class Handler(BaseHTTPRequestHandler):
             count, size = zip_storage()
             return self.reply(200, {"count": count, "bytes": size})
         if path == "/api/search":
-            return self.reply(200, {"configured": load_search_settings()["configured"], "categories": SEARCH_CATEGORIES})
+            return self.reply(200, {"configured": load_search_settings()["configured"]})
         if path == "/api/search/plugins":
             if not admin:
                 return self.reply(403, {"error": "Admins only"})
@@ -561,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 offset = 0
             with job["lock"]:  # a snapshot, in case two polls of one search overlap
-                out = {"status": job["status"], "total": len(job["results"]), "results": job["results"][offset:]}
+                out = {"status": job["status"], "results": job["results"][offset:]}
             return self.reply(200, out)
         if path == "/api/push":
             return self.reply(200, {"available": vapid_key is not None, "key": vapid_public() if vapid_key else ""})
@@ -701,7 +703,7 @@ class Handler(BaseHTTPRequestHandler):
             enabled = req.get("enabled")
             if not isinstance(enabled, list) or not all(isinstance(n, str) and n in names for n in enabled):
                 return self.reply(400, {"error": "expected {\"enabled\": [plugin names]}"})
-            save_search_settings({"configured": True, "enabled": sorted(set(enabled)), "known": sorted(names)})
+            write_json(SEARCH_FILE, {"configured": True, "enabled": sorted(set(enabled)), "known": sorted(names)})
             log.info("search sources saved by user=%s on=%d of %d", user, len(set(enabled)), len(names))
             return self.reply(200, {"ok": True})
         if path == "/api/search/start":
@@ -717,10 +719,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409, {"error": str(e)})
         sid = req.get("id") if isinstance(req.get("id"), str) else ""
         job = self.my_search(user, sid)
-        if path == "/api/search/stop":
-            if job:
-                drop_search(sid)
-            return self.reply(200, {"ok": True})
         if path == "/api/search/add":
             i = req.get("index")
             if not job:
@@ -1243,14 +1241,7 @@ def editing_push():
         except FileNotFoundError:
             data = {}
         yield data
-        fd, tmp = tempfile.mkstemp(dir=DATA_DIR, prefix=".push-")
-        try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(data, f)
-            os.replace(tmp, PUSH_FILE)
-        except BaseException:
-            os.unlink(tmp)
-            raise
+        write_json(PUSH_FILE, data)
 
 
 def push_subscribe(user, sub):
@@ -1330,9 +1321,7 @@ def send_push(user, title, body, tag):
 
 
 def owners(t):
-    users = load_users()["users"]
-    return list(dict.fromkeys(u for u in (x.strip()[len("torrdo-"):] for x in (t.get("tags") or "").split(",")
-                                          if x.strip().startswith("torrdo-")) if u in users))
+    return [u for u in load_users()["users"] if is_mine(u, t)]
 
 
 def notify(t, title, tag):
@@ -1354,11 +1343,13 @@ def watch_finished(done):
     None on the first poll (which only records them, so a restart doesn't re-announce everything)."""
     ts = torrents()
     now = {t["hash"] for t in ts if t.get("progress", 0) >= 1}
-    if done is not None:
-        for t in ts:
-            if t["hash"] in now - done:
-                notify(t, "Downloaded", "done-" + t["hash"])
-    return now
+    if done is None:
+        return now
+    for t in ts:
+        if t["hash"] in now - done:
+            notify(t, "Downloaded", "done-" + t["hash"])
+    # Keep announced torrents until removed, so a recheck (progress back below 100%) doesn't announce again.
+    return (done & {t["hash"] for t in ts}) | now
 
 
 def watch_loop():
@@ -1392,17 +1383,6 @@ def load_search_settings():
             return json.load(f)
     except FileNotFoundError:
         return {"configured": False, "enabled": [], "known": []}
-
-
-def save_search_settings(data):
-    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, prefix=".search-")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f)
-        os.replace(tmp, SEARCH_FILE)
-    except BaseException:
-        os.unlink(tmp)
-        raise
 
 
 def search_plugins():
@@ -1494,7 +1474,6 @@ def poll_search(job):
             job["results"].append({
                 "i": len(job["results"]), "name": str(r.get("fileName") or ""),  # qBittorrent uses -1 for unknown
                 "size": max(0, r.get("fileSize") or 0), "seeders": max(0, r.get("nbSeeders") or 0),
-                "leechers": max(0, r.get("nbLeechers") or 0),
                 "source": str(r.get("engineName") or site_host(r.get("siteUrl")))})
         job["status"] = "Stopped" if len(job["results"]) >= SEARCH_MAX_RESULTS else data.get("status", "Stopped")
 
