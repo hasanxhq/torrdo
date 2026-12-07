@@ -229,6 +229,22 @@ works and the **Notifications** switch is hidden.
 The server creates `vapid.pem` (signing key) and `push.json` (subscriptions) next to `users.json`. Keep `vapid.pem` with
 your backups: if it changes, every device must turn notifications off and on again.
 
+## Search
+
+The magnifier in the header searches with qBittorrent's own search plugins, with category chips (Movies, TV, Music,
+and so on). Tap **Add** on a result to add it as your torrent. Everyone can search, but only the sources an admin
+turned on are used.
+
+**Setup (admin):** open Search, or the account menu → **Search sources**, and choose which plugins torr.do offers, then
+tap **Save**. All plugins start on except ones whose names look adult; plugins installed later start off and are
+marked "New". These choices live in `search.json` next to `users.json`; qBittorrent's own plugin settings stay as they
+are.
+
+Plugins are installed and updated in qBittorrent's Web UI (Search tab → Search plugins), and qBittorrent needs Python 3
+on its machine to run them. Plugins that need settings, such as the Prowlarr plugin's address and API key, are set up
+in their own config files next to the plugin. torr.do keeps result links on the server, so keys inside them are
+never sent to the browser.
+
 ## Logs
 
 torr.do writes `<ISO time> <LEVEL> <message>` to stderr, which systemd sends to the journal (`journalctl --user -u torrdo -f`,
