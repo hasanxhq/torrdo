@@ -547,8 +547,9 @@ class Handler(BaseHTTPRequestHandler):
                 offset = max(0, int(urllib.parse.parse_qs(url.query).get("offset", ["0"])[0]))
             except ValueError:
                 offset = 0
-            return self.reply(200, {"status": job["status"], "total": len(job["results"]),
-                                    "results": job["results"][offset:]})
+            with job["lock"]:  # a snapshot, in case two polls of one search overlap
+                out = {"status": job["status"], "total": len(job["results"]), "results": job["results"][offset:]}
+            return self.reply(200, out)
         if path == "/api/push":
             return self.reply(200, {"available": vapid_key is not None, "key": vapid_public() if vapid_key else ""})
         if path == "/api/users":

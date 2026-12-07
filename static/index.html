@@ -2241,7 +2241,7 @@ async function openSearch() {
     : "Search isn't set up yet. Ask an admin to turn it on.";
   $("searchSetupBtn").classList.toggle("hidden", !ui.admin);
   if (search.configured) $("searchInput").focus();
-  if (search.id && search.status === "Running") void pollSearch(search.gen);  // closed mid-search: pick it up again
+  if (search.configured && search.id && search.status === "Running") void pollSearch(search.gen);  // closed mid-search: pick it up again
 }
 
 async function pollSearch(myGen) {
