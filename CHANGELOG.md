@@ -6,6 +6,9 @@
 - Folder downloads are prepared as a zip on the server first (**Prepare zip**, with progress), then saved with a
   size and resume. Prepared zips are kept for a day after their last download and removed with their torrent.
 - Admins can see how much disk prepared zips use and clear them.
+- Web push notifications (`Downloaded: <name>` and `Zip ready: <name>`) sent to the torrent's owner per subscribed
+  device via the account menu → **Notifications**. Requires HTTPS, the optional `cryptography` package on the server
+  (without it the switch is hidden), and on iPhone/iPad iOS/iPadOS 16.4+ opened from the Home Screen.
 
 ### Changed
 - The home screen is redesigned: one list with **All**, **Downloading** and **Ready** filters and counts, a speed

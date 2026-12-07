@@ -346,6 +346,36 @@
   }
   .sheet-row:last-child { border-bottom: none; }
   .sheet-row.btn-danger-text { color: var(--error-ink); }
+  .sheet-row.push-switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .push-toggle {
+    position: relative;
+    flex-shrink: 0;
+    width: 51px;
+    min-width: 51px;
+    height: 31px;
+    border-radius: 999px;
+    background: var(--track);
+    pointer-events: none;
+  }
+  .push-toggle::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 27px;
+    height: 27px;
+    border-radius: 50%;
+    background: var(--card);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+    transition: transform 0.2s ease;
+  }
+  .push-switch-row[aria-checked="true"] .push-toggle { background: var(--accent); }
+  .push-switch-row[aria-checked="true"] .push-toggle::after { transform: translateX(20px); }
   .cards { display: flex; flex-direction: column; gap: 12px; list-style: none; margin: 0; padding: 0; }
   .card {
     background: var(--card);
@@ -701,6 +731,11 @@
   </div>
   <div class="sheet-list" role="group" aria-label="Account">
     <button type="button" class="sheet-row hidden" id="usersBtn">Users</button>
+    <button type="button" class="sheet-row push-switch-row hidden" id="pushSwitch" role="switch" aria-checked="false">
+      Notifications
+      <span class="push-toggle" aria-hidden="true"></span>
+    </button>
+    <button type="button" class="sheet-row hidden" id="pushTestBtn">Send a test notification</button>
     <button type="button" class="sheet-row btn-danger-text" id="logoutBtn">Log out</button>
   </div>
 </dialog>
@@ -756,6 +791,8 @@ const ui = {
   usersResetting: null,
   zipPosting: new Set(),
   zipState: {},
+  pushAvailable: false,
+  pushKey: "",
 };
 
 let usersCache = [];
@@ -763,6 +800,7 @@ let usersCache = [];
 let torrentsCache = [];
 let toastTimer;
 let sessionGen = 0;
+let swReg = null;
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "X-Torrdo": "1", ...opts.headers } });
@@ -790,6 +828,8 @@ function resetSessionState() {
   ui.zipPosting.clear();
   ui.zipState = {};
   ui.detail = null;
+  ui.pushAvailable = false;
+  ui.pushKey = "";
   usersCache = [];
   speedHistory = [];
   for (const d of document.querySelectorAll("dialog.sheet")) if (d.open) d.close();
@@ -799,6 +839,9 @@ function resetSessionState() {
   $("setupCode").value = "";
   $("whoami").textContent = "";
   $("accountRole").textContent = "";
+  $("pushSwitch").classList.add("hidden");
+  $("pushSwitch").setAttribute("aria-checked", "false");
+  $("pushTestBtn").classList.add("hidden");
   $("avatarBtn").textContent = "";
   $("avatarBtn").removeAttribute("aria-label");
   $("scopeMine").textContent = "";
@@ -836,6 +879,66 @@ async function enterUnauthed() {
   $("setup").classList.add("hidden");
   $("login").classList.remove("hidden");
   $("app").classList.add("hidden");
+}
+
+function pushUiSupported() {
+  return ui.pushAvailable && "PushManager" in window && "Notification" in window;
+}
+
+function urlBase64ToUint8Array(base64url) {
+  const pad = "=".repeat((4 - (base64url.length % 4)) % 4);
+  const base64 = (base64url + pad).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+async function swRegistration() {
+  if (swReg) return swReg;
+  if (!("serviceWorker" in navigator)) return null;
+  swReg = await navigator.serviceWorker.ready;
+  return swReg;
+}
+
+async function updatePushSwitchState() {
+  const row = $("pushSwitch");
+  const testBtn = $("pushTestBtn");
+  if (!pushUiSupported()) {
+    row.classList.add("hidden");
+    testBtn.classList.add("hidden");
+    row.setAttribute("aria-checked", "false");
+    return;
+  }
+  row.classList.remove("hidden");
+  let on = false;
+  if (Notification.permission === "granted") {
+    try {
+      const reg = await swRegistration();
+      if (reg) {
+        const sub = await reg.pushManager.getSubscription();
+        on = !!sub;
+      }
+    } catch (_) { /* stay off */ }
+  }
+  row.setAttribute("aria-checked", on ? "true" : "false");
+  testBtn.classList.toggle("hidden", !on);
+}
+
+async function unsubscribePush() {
+  const reg = await swRegistration();
+  if (!reg) return;
+  const sub = await reg.pushManager.getSubscription();
+  if (!sub) return;
+  try {
+    await api("api/push/unsubscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: sub.endpoint }),
+    });
+  } finally {
+    await sub.unsubscribe();  // even with an expired session, so this device stops getting the last user's pushes
+  }
 }
 
 function applyRoleUI() {
@@ -1095,6 +1198,7 @@ function openAdd() {
 
 function openAccount() {
   openSheet($("accountSheet"));
+  void updatePushSwitchState();
 }
 
 function openUsersPanel() {
@@ -1730,7 +1834,12 @@ async function refresh() {
       ui.admin = !!me.admin;
       ui.me = me.user;
       $("whoami").textContent = me.user;
+      const push = await (await api("api/push")).json();
+      if (gen !== sessionGen) return;
+      ui.pushAvailable = !!push.available;
+      ui.pushKey = typeof push.key === "string" ? push.key : "";
       applyRoleUI();
+      void updatePushSwitchState();
     }
     const r = await api("api/torrents");
     if (gen !== sessionGen) return;
@@ -1886,11 +1995,76 @@ $("fileInput").addEventListener("change", async () => {
 $("logoutBtn").addEventListener("click", async () => {
   sessionGen++;
   try {
+    await unsubscribePush();
+  } catch (_) { /* logout anyway */ }
+  try {
     await api("logout", { method: "POST" });
   } catch (_) { /* still show login */ }
   resetSessionState();
   showApp(false);
   void enterUnauthed();
+});
+
+$("pushSwitch").addEventListener("click", async () => {
+  if (!pushUiSupported()) return;
+  const row = $("pushSwitch");
+  const turningOff = row.getAttribute("aria-checked") === "true";
+  if (turningOff) {
+    const gen = sessionGen;
+    try {
+      await unsubscribePush();
+      if (gen !== sessionGen) return;
+      row.setAttribute("aria-checked", "false");
+      $("pushTestBtn").classList.add("hidden");
+      toast("Notifications off");
+    } catch (e) {
+      if (gen !== sessionGen) return;
+      if (e.message !== "login") toast(e.message);
+    }
+    return;
+  }
+  const perm = await Notification.requestPermission();
+  const gen = sessionGen;
+  if (gen !== sessionGen) return;
+  if (perm !== "granted") {
+    row.setAttribute("aria-checked", "false");
+    toast("Notifications are blocked. Allow them in Settings.");
+    return;
+  }
+  try {
+    const reg = await swRegistration();
+    if (gen !== sessionGen || !reg) return;
+    const sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(ui.pushKey),
+    });
+    if (gen !== sessionGen) return;
+    await api("api/push/subscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(sub.toJSON()),
+    });
+    if (gen !== sessionGen) return;
+    row.setAttribute("aria-checked", "true");
+    $("pushTestBtn").classList.remove("hidden");
+    toast("Notifications on");
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+    void updatePushSwitchState();
+  }
+});
+
+$("pushTestBtn").addEventListener("click", async () => {
+  const gen = sessionGen;
+  try {
+    const { sent } = await (await api("api/push/test", { method: "POST" })).json();
+    if (gen !== sessionGen) return;
+    toast(sent ? "Sent" : "No device got it. Turn notifications off and on again.");
+  } catch (e) {
+    if (gen !== sessionGen) return;
+    if (e.message !== "login") toast(e.message);
+  }
 });
 
 $("usersBtn").addEventListener("click", () => { closeSheet($("accountSheet")); openUsersPanel(); });
@@ -1937,6 +2111,13 @@ document.querySelectorAll("#filterBar button").forEach(btn => {
 syncFilterButtons();
 $("addFab").addEventListener("click", () => openAdd());
 $("avatarBtn").addEventListener("click", () => openAccount());
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").then(reg => {
+    swReg = reg;
+    void updatePushSwitchState();
+  }).catch(() => {});
+}
 
 refresh();
 setInterval(() => {
