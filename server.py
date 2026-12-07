@@ -46,6 +46,18 @@ STATIC = {
     "/icon.png": ("icon.png", "image/png"),
     "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
 }
+
+
+def build_id():
+    """Short hash of the app's files: changes with a deploy, so open apps can offer to reload."""
+    h = hashlib.sha256()
+    for name, _ in sorted(STATIC.values()):
+        with open(os.path.join(STATIC_DIR, name), "rb") as f:
+            h.update(f.read())
+    return h.hexdigest()[:12]
+
+
+BUILD = build_id()
 SESSION_SECONDS = 30 * 24 * 3600
 MAX_BODY = 10 * 1024 * 1024
 CHUNK = 1024 * 1024
@@ -418,6 +430,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Torrdo-Build", BUILD)
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()

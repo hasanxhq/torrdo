@@ -124,6 +124,23 @@ class T(unittest.TestCase):
         assert r.status == 200
         cls.cookie = {"Cookie": r.getheader("Set-Cookie").split(";")[0]}
 
+    def test_build_id_header(self):
+        builds = {req("GET", p, headers=self.cookie)[0].getheader("X-Torrdo-Build") for p in ("/", "/api/me", "/api/nope")}
+        builds.add(req("GET", "/api/torrents")[0].getheader("X-Torrdo-Build"))  # 401s too
+        self.assertEqual(builds, {server.BUILD})
+        self.assertRegex(server.BUILD, r"^[0-9a-f]{12}$")
+        path = os.path.join(server.STATIC_DIR, "manifest.webmanifest")
+        with open(path, "rb") as f:
+            orig = f.read()
+        try:
+            with open(path, "wb") as f:
+                f.write(orig + b" ")
+            self.assertNotEqual(server.build_id(), server.BUILD)  # a changed file is a new build
+        finally:
+            with open(path, "wb") as f:
+                f.write(orig)
+        self.assertEqual(server.build_id(), server.BUILD)
+
     def test_static_is_public(self):
         self.assertEqual(req("GET", "/")[0].status, 200)
         self.assertEqual(req("GET", "/icon.png")[0].status, 200)
