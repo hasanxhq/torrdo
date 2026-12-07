@@ -162,6 +162,133 @@ class T(unittest.TestCase):
             time.sleep(0.05)
         self.fail("zip never reached %s: %s" % (want, z))
 
+    def _post_bad_content_length(self, content_length, want_status, tail=b"abc"):
+        s = socket.create_connection(("127.0.0.1", app.server_port), timeout=5)
+        try:
+            s.sendall((
+                "POST /login HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Torrdo: 1\r\nContent-Length: %s\r\n\r\n"
+                % content_length).encode() + tail)
+            s.settimeout(5)
+            buf = b""
+            while True:
+                part = s.recv(4096)
+                if not part:
+                    break
+                buf += part
+            self.assertIn(str(want_status).encode(), buf.split(b"\r\n", 1)[0])
+            self.assertEqual(s.recv(4096), b"")
+        finally:
+            s.close()
+
+    def test_bad_content_length(self):
+        self._post_bad_content_length(-1, 400)
+        self._post_bad_content_length("abc", 400)
+        self._post_bad_content_length(server.MAX_BODY + 1, 413)
+
+    def test_sweep_loop_survives_oserror(self):
+        class _StopSweep(Exception):
+            pass
+
+        sweep_calls = [0]
+        real_sweep = server.sweep_zips
+
+        def flaky_sweep():
+            sweep_calls[0] += 1
+            if sweep_calls[0] == 1:
+                raise OSError("disk vanished")
+            return real_sweep()
+
+        sleep_calls = [0]
+        real_sleep = server.time.sleep
+
+        def stop_after_second_sleep(_seconds):
+            sleep_calls[0] += 1
+            if sleep_calls[0] >= 2:
+                raise _StopSweep()
+
+        server.sweep_zips = flaky_sweep
+        server.time.sleep = stop_after_second_sleep
+        try:
+            with self.assertLogs(server.log, level="WARNING") as cm:
+                with self.assertRaises(_StopSweep):
+                    server.sweep_loop()
+            self.assertEqual(sweep_calls[0], 2)
+            self.assertTrue(any("zip sweep failed" in line for line in cm.output))
+        finally:
+            server.sweep_zips = real_sweep
+            server.time.sleep = real_sleep
+
+    def test_idle_connection_timeout(self):
+        old = server.Handler.timeout
+        server.Handler.timeout = 1
+        try:
+            s = socket.create_connection(("127.0.0.1", app.server_port), timeout=5)
+            try:
+                s.settimeout(5)
+                self.assertEqual(s.recv(4096), b"")
+            finally:
+                s.close()
+        finally:
+            server.Handler.timeout = old
+
+    def test_server_error_only_before_headers(self):
+        real_torrents = server.torrents
+
+        def torrents_boom(hashes=None):
+            raise OSError("boom")
+
+        server.torrents = torrents_boom
+        try:
+            r, body = req("GET", "/api/torrents", headers=self.cookie)
+            self.assertEqual(r.status, 502)
+            err = json.loads(body)["error"]
+            self.assertTrue(err.startswith("Server error"))
+        finally:
+            server.torrents = real_torrents
+
+        real_ff = server.folder_files
+        missing = os.path.join(DATA, "Show", "__no_such_file__.txt")
+
+        def ff_with_ghost(folder):
+            return list(real_ff(folder)) + [(missing, "Show/gone.txt")]
+
+        server.folder_files = ff_with_ghost
+        try:
+            server.clear_zips()
+            r, body = req("GET", "/dl/" + FOLDER, headers=self.cookie)
+            self.assertEqual(r.status, 200)
+            self.assertNotIn(b"Server error", body)
+        finally:
+            server.folder_files = real_ff
+
+    def test_symlinks_excluded_from_zips(self):
+        show = os.path.join(DATA, "Show")
+        loop = os.path.join(show, "loop")
+        secret = tempfile.NamedTemporaryFile(delete=False)
+        secret.write(b"SECRET")
+        secret.close()
+        outer = os.path.join(show, "leak")
+        os.symlink("loop", loop)
+        os.symlink(secret.name, outer)
+        try:
+            listed = {arc for _, arc in server.folder_files(show)}
+            self.assertNotIn("Show/loop", listed)
+            self.assertNotIn("Show/leak", listed)
+            server.clear_zips()
+            r, body = req("GET", "/dl/" + FOLDER, headers=self.cookie)
+            self.assertEqual(r.status, 200)
+            zf = zipfile.ZipFile(io.BytesIO(body))
+            self.assertEqual(sorted(zf.namelist()), ["Show/Season 1/b.txt", "Show/a.txt"])
+            self.assertNotIn(b"SECRET", body)
+            hdr = {**self.cookie, "X-Torrdo": "1"}
+            req("POST", "/api/zip", json.dumps({"hash": FOLDER}), hdr)
+            self.assertEqual(self.wait_zip(FOLDER)["state"], "ready")
+        finally:
+            os.unlink(loop)
+            os.unlink(outer)
+            os.unlink(secret.name)
+            server.clear_zips()
+
     def test_prepared_zip(self):
         hdr = {**self.cookie, "X-Torrdo": "1"}
         zipit = lambda h: req("POST", "/api/zip", json.dumps({"hash": h}), hdr)
