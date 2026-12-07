@@ -888,6 +888,8 @@ function openSheet(el) {
 
 function closeSheet(el) {
   if (el.open) el.close();
+  const t = $("toast");
+  if (el.contains(t)) document.body.append(t);  // keep a toast shown just before closing visible
 }
 
 document.querySelectorAll("dialog.sheet").forEach(d => {
