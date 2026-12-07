@@ -389,6 +389,7 @@ class _CountingWriter:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "torrdo/" + __version__
+    timeout = 120  # per socket read/write, not per download
 
     def log_request(self, code="-", size="-"):
         pass
@@ -478,10 +479,14 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             self._aborted = True
             self.close_connection = True  # client gave up mid-download
+        except ssl.SSLError as e:  # a failed TLS handshake (scanners, plain HTTP on the HTTPS port)
+            log.debug("tls error: %s", e)
+            self.close_connection = True
         except (urllib.error.URLError, RuntimeError, OSError) as e:
-            log.warning("upstream error: %s", e)
+            log.warning("request failed: %s", e)
             try:
-                self.reply(502, {"error": "qBittorrent error: %s" % e})
+                if self._status is None:  # after the headers, a JSON error would land inside the download
+                    self.reply(502, {"error": "Server error: %s" % e})
             except (BrokenPipeError, ConnectionResetError):
                 self._aborted = True
             except OSError:
@@ -545,9 +550,13 @@ class Handler(BaseHTTPRequestHandler):
         # A custom header forces a CORS preflight, so other sites (even same-site *.usbx.me apps) can't post.
         if self.headers.get("X-Torrdo") != "1":
             return self.reply(403, {"error": "missing X-Torrdo header"})
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY:
-            return self.reply(413, {"error": "too large"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if not 0 <= length <= MAX_BODY:
+            self.close_connection = True  # the body stays unread
+            return self.reply(413 if length > 0 else 400, {"error": "too large" if length > 0 else "bad Content-Length"})
         body = self.rfile.read(length)
         try:
             req = json.loads(body) if path != "/api/add" else {}
@@ -741,17 +750,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.close_connection = True
-        root = os.path.dirname(folder)
 
         def _count(n):
             self._bytes_sent += n
 
         with zipfile.ZipFile(_CountingWriter(self.wfile, _count), "w", zipfile.ZIP_STORED, strict_timestamps=False) as zf:
-            for d, dirs, files in os.walk(folder):
-                dirs.sort()
-                for f in sorted(files):
-                    full = os.path.join(d, f)
-                    zf.write(full, os.path.relpath(full, root))
+            for full, arc in folder_files(folder):
+                zf.write(full, arc)
 
 
 # --- prepared zips: folders zipped to disk first, so the download has a size and can resume ---
@@ -763,13 +768,15 @@ zip_worker = None
 
 
 def folder_files(folder):
-    """[(full path, name inside the zip)] in a stable order, as the streamed zip uses."""
+    """[(full path, name inside the zip)] of the folder's regular files, in a stable order."""
     root, out = os.path.dirname(folder), []
     for d, dirs, names in os.walk(folder):
         dirs.sort()
         for n in sorted(names):
             full = os.path.join(d, n)
-            out.append((full, os.path.relpath(full, root)))
+            # Skip symlinks: libtorrent turns ones pointing outside the torrent into self-loops that can't be read.
+            if not os.path.islink(full) and os.path.isfile(full):
+                out.append((full, os.path.relpath(full, root)))
     return out
 
 
@@ -1006,6 +1013,15 @@ def sweep_zips():
         log.info("zips swept count=%d", len(swept))
 
 
+def sweep_loop():
+    while True:
+        try:
+            sweep_zips()
+        except OSError as e:  # keep sweeping next hour
+            log.warning("zip sweep failed: %s", e)
+        time.sleep(3600)
+
+
 def make_server(host=HOST, port=PORT):
     httpd = ThreadingHTTPServer((host, port), Handler)
     if TLS_CERT:
@@ -1050,7 +1066,7 @@ if __name__ == "__main__" and len(sys.argv) > 1:
         sys.exit(str(e))
 elif __name__ == "__main__":
     httpd = make_server()
-    sweep_zips()  # leftovers of builds cut short by a restart
+    threading.Thread(target=sweep_loop, daemon=True).start()  # old zips, and leftovers of builds cut short by a restart
     setup_needed()  # prints the setup code on a fresh install
     log.info("torr.do on %s://%s:%d", "https" if TLS_CERT else "http", HOST, PORT)
     httpd.serve_forever()
