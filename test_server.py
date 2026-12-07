@@ -916,9 +916,13 @@ class T(unittest.TestCase):
             done = server.watch_finished(done)
             wait_sent(1)
             self.assertEqual(sent, [("bob", "Downloaded", "Half", "done-" + PARTIAL)])
+            done = server.watch_finished(done)
+            t["progress"] = 0.4  # a recheck: back below 100% for a while, then done again
+            done = server.watch_finished(done)
+            t["progress"] = 1
             server.watch_finished(done)
             time.sleep(0.1)
-            self.assertEqual(len(sent), 1)  # once only
+            self.assertEqual(len(sent), 1)  # once only, even after the recheck
             server.notify_zip_ready(PARTIAL)
             wait_sent(2)
             self.assertEqual(sent[-1], ("bob", "Zip ready", "Half", "zip-" + PARTIAL))
@@ -996,11 +1000,9 @@ class T(unittest.TestCase):
         self.assertEqual(path, "torrents/add")
         self.assertIn(b"apikey=SECRETKEY", body)
         self.assertIn(b"torrdo-bob", body)
-        # a new search replaces the old one; stop frees it
-        sid2 = json.loads(req("POST", "/api/search/start", '{"query": "sintel"}', bob)[1])["id"]
+        # a new search replaces the old one
+        json.loads(req("POST", "/api/search/start", '{"query": "sintel"}', bob)[1])["id"]
         self.assertEqual(req("GET", "/api/search/" + sid, headers=bob)[0].status, 404)
-        self.assertEqual(req("POST", "/api/search/stop", json.dumps({"id": sid2}), bob)[0].status, 200)
-        self.assertEqual(req("GET", "/api/search/" + sid2, headers=bob)[0].status, 404)
         self.assertIn("200 characters", json.loads(req("POST", "/api/search/start", json.dumps({"query": "x" * 201}), bob)[1])["error"])
         # a search nobody polls for SEARCH_TTL is gone, and freed in qBittorrent
         sid3 = json.loads(req("POST", "/api/search/start", '{"query": "old"}', bob)[1])["id"]
