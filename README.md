@@ -1,4 +1,4 @@
-# torrdo
+# torr.do
 
 A small web app (PWA) you save to your iPhone's home screen. With it you can add torrents to qBittorrent and download
 finished ones to the phone: single files as they are, folders as a `.zip`.
@@ -14,24 +14,38 @@ finished files straight from qBittorrent's download folder.
 - **Users:** each person has their own username and password, stored as salted PBKDF2 hashes in `users.json` next to
   `server.py`. A login lasts 30 days, in an HttpOnly cookie. Wrong guesses are slowed to one per second. Changing a
   user's password or deleting them ends their sessions. **Log out** expires the cookie on that device only.
-- **Mine:** every torrent a user adds is tagged `torrdo-<username>` in qBittorrent, by the server (so nobody can add
-  under someone else's name). **Mine** is the default tab; admins also get All, Active and Done.
-- **Add:** magnet links, `.torrent` URLs, or `.torrent` files picked from the Files app.
-- **Download:** a single file is sent straight from disk and can resume. A folder is zipped on the fly without
-  compression, so there's no wait and no temp file, but iOS shows no progress bar for it and can't resume it.
-  **Files** lists a finished folder's contents so each file can be saved on its own, with resume.
+- **Home:** every torrent a user adds is tagged `torrdo-<username>` in qBittorrent, by the server (so nobody can add
+  under someone else's name). One screen shows them. The header has the title **torr.do** and, for admins only, a
+  two-button switch: the admin's own username for their torrents, **admin** for everyone's. Regular users only ever
+  see their own. A round avatar with the username's first letter opens **Users** (admins only) and **Log out**.
+- **Speed:** a card shows the total download speed in large type, the number of active torrents, and a small graph of
+  the speed over the last few minutes. The graph starts empty when the app opens and is kept in the page only.
+- **Filters:** **All**, **Downloading** (not finished, including paused and errored) and **Ready** (finished), each
+  with a count.
+- **Torrents:** each one is a row with a colored square holding its first letter (the color comes from the torrent's
+  hash, so it stays the same), the name, a progress bar and a state label: blue downloading, green ready, amber
+  paused, red error, pink fetching info. Finished torrents have a **Save** button, folders a button that opens their
+  details.
+- **Details:** tapping a row opens a sheet with the files (each with its own **Save**), the folder zip (**Prepare
+  zip** with progress, then **Save zip**), **Pause**/**Resume** and **Remove** (keep the files or delete them).
+- **Add:** the round violet **+** button at the bottom right opens a sheet with a box for magnet links or `.torrent`
+  URLs, a **Paste** button and **Choose .torrent files**.
+- **Download:** a single file is sent straight from disk and can resume. A folder is first zipped on the server
+  (**Prepare zip**, no compression, with progress in the sheet), then saved like a file, with a size and resume.
+  Prepared zips live in `zips/` next to `server.py` (or `TORRDO_ZIPS`), take as much disk as the folder, and are
+  deleted after a day without downloads or when the torrent is removed; admins can clear them all at once.
 - **Manage:** pause or resume a torrent, or remove it, either keeping its files on the seedbox or deleting them.
   Works with qBittorrent 4.x and 5.x.
-- **Look:** cream and beige in light mode, true black in dark mode, following the iPhone's setting.
+- **Look:** cream background and a serif title in light mode, true black in dark mode, following the iPhone's setting.
 - qBittorrent's credentials stay on the server and never reach the phone.
 
 ## Requirements
 
-- The same machine as qBittorrent, as a user that can read qBittorrent's download folder. torrdo sends files from
+- The same machine as qBittorrent, as a user that can read qBittorrent's download folder. torr.do sends files from
   the paths qBittorrent reports, so it can't run on a different machine.
 - Python 3.8 or later.
 - qBittorrent 4.x or 5.x with its **Web UI** turned on (Tools → Options → Web UI), and its username and password.
-- HTTPS in front of torrdo: logins use a `Secure` cookie, which Safari only keeps over HTTPS.
+- HTTPS in front of torr.do: logins use a `Secure` cookie, which Safari only keeps over HTTPS.
 
 ## Self-host on your own server
 
@@ -63,15 +77,15 @@ For a Linux machine that runs qBittorrent (on a seedbox like Ultra.cc, see the n
      }
      ```
 
-     For nginx, use the `location` block from **A. Ultra's own subdomain** below in your own `server` block. torrdo
+     For nginx, use the `location` block from **A. Ultra's own subdomain** below in your own `server` block. torr.do
      works under a sub-path (`/torrdo/`) or at the root of a domain.
-   - **torrdo's own HTTPS.** Add `HOST=0.0.0.0`, `TLS_CERT=/path/to/fullchain.pem` and `TLS_KEY=/path/to/privkey.pem`
+   - **torr.do's own HTTPS.** Add `HOST=0.0.0.0`, `TLS_CERT=/path/to/fullchain.pem` and `TLS_KEY=/path/to/privkey.pem`
      to `.env` (e.g. from Let's Encrypt), and restart torrdo when the certificate renews.
 4. Run it as a service. Create `/etc/systemd/system/torrdo.service`, replacing `<user>`:
 
    ```ini
    [Unit]
-   Description=torrdo
+   Description=torr.do
    After=network-online.target
 
    [Service]
@@ -88,7 +102,7 @@ For a Linux machine that runs qBittorrent (on a seedbox like Ultra.cc, see the n
    sudo systemctl daemon-reload && sudo systemctl enable --now torrdo
    ```
 
-5. Get the one-time **setup code** from the log, open torrdo's address and create the admin account:
+5. Get the one-time **setup code** from the log, open torr.do's address and create the admin account:
 
    ```bash
    sudo journalctl -u torrdo | grep "setup code"
@@ -103,7 +117,7 @@ Over SSH on the seedbox:
 
 1. Copy this folder to `~/torrdo`.
 2. Find qBittorrent's Web UI port: `grep -i 'WebUI\\Port' ~/.config/qBittorrent/qBittorrent.conf`.
-3. Pick a free port for torrdo from `app-ports free`, and check nothing already listens on it (`ss -ltn | grep :<port>`):
+3. Pick a free port for torr.do from `app-ports free`, and check nothing already listens on it (`ss -ltn | grep :<port>`):
    the list leaves out ports your own custom apps use.
 4. Create `~/torrdo/.env`, then `chmod 600 ~/torrdo/.env`:
 
@@ -114,7 +128,7 @@ Over SSH on the seedbox:
    PORT=<free port>
    ```
 
-5. Nothing to do for logins yet: on its first start (step 7) torrdo prints a **setup code** to its log. Open the app,
+5. Nothing to do for logins yet: on its first start (step 7) torr.do prints a **setup code** to its log. Open the app,
    enter the code and choose the admin's username and password; then add everyone else from **Users** in the app.
 
    The same can be done over SSH, with changes applying immediately: `adduser <name>` (asks for the password, 8+
@@ -125,7 +139,7 @@ Over SSH on the seedbox:
 
    ```ini
    [Unit]
-   Description=torrdo
+   Description=torr.do
 
    [Service]
    EnvironmentFile=%h/torrdo/.env
@@ -146,7 +160,7 @@ Over SSH on the seedbox:
 
 ### A. Ultra's own subdomain
 
-Address: `https://<user>.<server>.usbx.me/torrdo/`. Ultra's nginx handles HTTPS and torrdo only listens on localhost.
+Address: `https://<user>.<server>.usbx.me/torrdo/`. Ultra's nginx handles HTTPS and torr.do only listens on localhost.
 
 Create `~/.apps/nginx/proxy.d/torrdo.conf`. Check Ultra's "custom nginx proxy" docs for the exact path on your plan.
 
@@ -166,7 +180,7 @@ Then run `app-nginx restart`.
 
 ### B. Your own subdomain and port, reusing the Plex certificate
 
-Address: `https://<your subdomain>:<PORT>/`. This is the same setup as your Plex address. torrdo serves HTTPS itself,
+Address: `https://<your subdomain>:<PORT>/`. This is the same setup as your Plex address. torr.do serves HTTPS itself,
 so add this to `.env`:
 
 ```
@@ -191,6 +205,51 @@ When the certificate renews, convert it again and run `systemctl --user restart 
 
 Open the address in Safari, then tap Share → **Add to Home Screen**. The home-screen app keeps its own cookies, so you
 log in once inside it.
+
+## Notifications
+
+torr.do can send push notifications when a torrent finishes (`Downloaded: <name>`) or a prepared zip finishes
+(`Zip ready: <name>`). They go only to the torrent's owner on each device they subscribed; admins also get only their
+own.
+
+Turn them on per device from the account menu → **Notifications**. On iPhone and iPad, this needs iOS/iPadOS 16.4 or
+later and the app opened from the Home Screen (Share → **Add to Home Screen**); notifications don't work in a Safari tab
+there.
+
+On the server, notifications need HTTPS (already required for the home-screen app) and the optional `cryptography`
+package:
+
+```bash
+python3 -m pip install --user cryptography
+```
+
+Or install your distro's `python3-cryptography` package, then restart torr.do. Without `cryptography`, everything else
+works and the **Notifications** switch is hidden.
+
+The server creates `vapid.pem` (signing key) and `push.json` (subscriptions) next to `users.json`. Keep `vapid.pem` with
+your backups: if it changes, every device must turn notifications off and on again.
+
+## Search
+
+The magnifier in the header searches with qBittorrent's own search plugins, with category chips (Movies, TV, Music,
+and so on). Tap **Add** on a result to add it as your torrent. Everyone can search, but only the sources an admin
+turned on are used.
+
+**Setup (admin):** open Search, or the account menu → **Search sources**, and choose which plugins torr.do offers, then
+tap **Save**. All plugins start on except ones whose names look adult; plugins installed later start off and are
+marked "New". These choices live in `search.json` next to `users.json`; qBittorrent's own plugin settings stay as they
+are.
+
+Plugins are installed and updated in qBittorrent's Web UI (Search tab → Search plugins), and qBittorrent needs Python 3
+on its machine to run them. Plugins that need settings, such as the Prowlarr plugin's address and API key, are set up
+in their own config files next to the plugin. torr.do keeps result links on the server, so keys inside them are
+never sent to the browser.
+
+## Logs
+
+torr.do writes `<ISO time> <LEVEL> <message>` to stderr, which systemd sends to the journal (`journalctl --user -u torrdo -f`,
+or `sudo journalctl -u torrdo -f` for a system service). Set `LOG_LEVEL=debug` in `.env` (`info` by default) to also log
+static files, the 3 s torrent poll, and every qBittorrent API call. Passwords, cookies, and download tokens are never logged.
 
 ## Test
 

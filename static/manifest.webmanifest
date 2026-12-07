@@ -1,6 +1,6 @@
 {
-  "name": "torrdo",
-  "short_name": "torrdo",
+  "name": "torr.do",
+  "short_name": "torr.do",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",

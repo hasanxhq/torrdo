@@ -1,6 +1,6 @@
-# Working on torrdo
+# Working on torr.do
 
-torrdo is a small self-hosted web app (PWA) for iOS. You add torrents to qBittorrent from it and download finished
+torr.do is a small self-hosted web app (PWA) for iOS. You add torrents to qBittorrent from it and download finished
 ones to the phone. See [README.md](README.md) for what it does and how to deploy it.
 
 ## Layout
@@ -16,7 +16,7 @@ ones to the phone. See [README.md](README.md) for what it does and how to deploy
 python3 test_server.py
 ```
 
-The suite takes about a second, so run all of it before every commit. CI (`.github/workflows/ci.yml`) runs it on
+The suite takes about 10 seconds, so run all of it before every commit. CI (`.github/workflows/ci.yml`) runs it on
 Python 3.8 and the latest 3.x.
 
 ## Version
