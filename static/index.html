@@ -19,26 +19,40 @@
     --card: #FBF8F1;
     --border: #E4D9C5;
     --text: #2B2620;
-    --text-secondary: #7C715F;
-    --accent: #2F64D6;
-    --accent-tint: #DCE6F8;
+    --text-secondary: #6E6352;
     --track: #E8DFCC;
-    --danger: #B3261E;
+    /* violet is the brand (add, selected filter, avatar); each torrent state owns one hue: color, tint, ink */
+    --accent: #5B3CC4;
+    --accent-tint: #ECE6FB;
+    --accent-ink: #4A30B0;
     --btn-primary-fg: #fff;
+    --dl: #2F64D6;     --dl-tint: #DCE6F8;     --dl-ink: #1F4BAA;
+    --ready: #12805C;  --ready-tint: #D9F0E6;  --ready-ink: #0B5E43;  --ready-fg: #fff;
+    --paused: #C27A0E; --paused-tint: #F8E8C8; --paused-ink: #7A4A00;
+    --error: #C2412F;  --error-tint: #F9DDD8;  --error-ink: #9A2B1D;
+    --meta: #B8327F;   --meta-tint: #F6DDEB;   --meta-ink: #8E2462;
+    --tile-l: 90%; --tile-c: 0.06; --tile-ink-l: 38%; --tile-ink-c: 0.1;
+    --danger: var(--error-ink);
     --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #000000;
-      --card: #121212;
-      --border: #232323;
+      --card: #111114;
+      --border: #2A2A33;
       --text: #F3EFE8;
-      --text-secondary: #8F887C;
-      --accent: #5A8DF0;
-      --accent-tint: #14233F;
-      --track: #262626;
-      --danger: #FF6B60;
+      --text-secondary: #A39C90;
+      --track: #1B1B22;
+      --accent: #A68BFF;
+      --accent-tint: #1E1838;
+      --accent-ink: #C4B3FF;
       --btn-primary-fg: #000000;
+      --dl: #6B9BFF;     --dl-tint: #13213F;     --dl-ink: #9DBDFF;
+      --ready: #4FD1A5;  --ready-tint: #0F2A22;  --ready-ink: #7FE3C0;  --ready-fg: #00150E;
+      --paused: #F5B84A; --paused-tint: #2E230D; --paused-ink: #F8CD7E;
+      --error: #FF7A6B;  --error-tint: #331512;  --error-ink: #FFA59A;
+      --meta: #F07AC0;   --meta-tint: #33142A;   --meta-ink: #F7A8D6;
+      --tile-l: 32%; --tile-c: 0.09; --tile-ink-l: 88%; --tile-ink-c: 0.09;
     }
   }
   *, *::before, *::after { box-sizing: border-box; }
@@ -59,14 +73,182 @@
   .header {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 8px 12px;
     margin-bottom: 16px;
   }
-  .header-left { flex: 1; min-width: 0; }
-  .header-right { display: flex; align-items: center; gap: 10px; }
-  .stats { margin: 4px 0 0; }
+  .header-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .scope { display: flex; padding: 3px; border-radius: 999px; background: var(--track); min-width: 0; }
+  .scope button {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 12px;
+    border-radius: 999px;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    max-width: 9em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scope button[aria-checked="true"] { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
+  .avatar {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: 22px;
+    background: var(--accent-tint);
+    color: var(--accent-ink);
+    font-weight: 700;
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+  .speed {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 14px 16px 8px;
+    margin-bottom: 16px;
+  }
+  .speed-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .speed-num { font-size: 34px; font-weight: 700; color: var(--dl-ink); font-variant-numeric: tabular-nums; }
+  .speed-unit, .speed-active { font-size: 15px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .speed-active { font-size: 13px; }
+  .spark { display: block; width: 100%; height: 56px; }
+  .spark .area { fill: var(--dl-tint); }
+  .spark .line { fill: none; stroke: var(--dl); stroke-width: 2.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .filters button {
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: 22px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .filters [data-filter="all"] { background: var(--track); color: var(--text); }
+  .filters [data-filter="downloading"] { background: var(--dl-tint); color: var(--dl-ink); }
+  .filters [data-filter="ready"] { background: var(--ready-tint); color: var(--ready-ink); }
+  .filters button[aria-selected="true"] { background: var(--accent); color: var(--btn-primary-fg); }
+  .rows { display: flex; flex-direction: column; gap: 8px; list-style: none; margin: 0; padding: 0 0 104px; }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 4px 8px 4px 4px;
+  }
+  .row-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px;
+    border-radius: 14px;
+    color: var(--text);
+    text-align: left;
+  }
+  .tile {
+    width: 48px;
+    height: 48px;
+    flex-shrink: 0;
+    border-radius: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font: 600 20px ui-serif, "New York", Georgia, serif;
+    background: oklch(var(--tile-l) var(--tile-c) var(--h, 280));
+    color: oklch(var(--tile-ink-l) var(--tile-ink-c) var(--h, 280));
+  }
+  .row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .row-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .row-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-meta { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .row .pct { font-size: 13px; font-weight: 600; color: var(--c-ink); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .chip {
+    flex-shrink: 0;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--c-tint);
+    color: var(--c-ink);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .bar { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+  .bar > span { display: block; height: 100%; border-radius: 3px; background: var(--c); }
+  .st-meta .bar > span { width: 30% !important; margin-left: 35%; }
+  @keyframes sweep { from { transform: translateX(-120%); } to { transform: translateX(240%); } }
+  @media (prefers-reduced-motion: no-preference) {
+    .st-meta .bar > span { margin-left: 0; animation: sweep 1.4s ease-in-out infinite; }
+  }
+  .st-ready .row-meta, .st-error .row-meta { color: var(--c-ink); font-weight: 600; }
+  .st-dl { --c: var(--dl); --c-tint: var(--dl-tint); --c-ink: var(--dl-ink); }
+  .st-ready { --c: var(--ready); --c-tint: var(--ready-tint); --c-ink: var(--ready-ink); }
+  .st-paused { --c: var(--paused); --c-tint: var(--paused-tint); --c-ink: var(--paused-ink); }
+  .st-error { --c: var(--error); --c-tint: var(--error-tint); --c-ink: var(--error-ink); }
+  .st-meta { --c: var(--meta); --c-tint: var(--meta-tint); --c-ink: var(--meta-ink); }
+  .row-save {
+    flex-shrink: 0;
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: 22px;
+    background: var(--ready);
+    color: var(--ready-fg);
+    font-weight: 700;
+    font-size: 14px;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+  }
+  .row-go {
+    flex-shrink: 0;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: 22px;
+    background: var(--c-tint);
+    color: var(--c-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .fab {
+    position: fixed;
+    right: max(20px, env(safe-area-inset-right));
+    bottom: max(24px, calc(env(safe-area-inset-bottom) + 8px));
+    width: 64px;
+    height: 64px;
+    border-radius: 22px;
+    background: var(--accent);
+    color: var(--btn-primary-fg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 35%, transparent);
+    z-index: 10;
+  }
+  /* Bottom sheets: native <dialog> opened with showModal(); content is filled by its own render function. */
+  .sheet {
+    width: min(100%, 640px);
+    max-width: 100%;
+    max-height: 88dvh;
+    margin: auto auto 0;
+    padding: 10px 20px max(24px, env(safe-area-inset-bottom));
+    border: none;
+    border-radius: 24px 24px 0 0;
+    background: var(--card);
+    color: var(--text);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .sheet::backdrop { background: rgb(0 0 0 / 0.35); }
+  .sheet-grip { width: 40px; height: 5px; border-radius: 3px; background: var(--border); margin: 0 auto 10px; }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .sheet-head h2 { margin: 0; font: 500 24px/1.2 ui-serif, "New York", Georgia, serif; overflow-wrap: anywhere; }
   button, .btn-link {
     font: inherit;
     border: none;
@@ -79,7 +261,7 @@
     -webkit-tap-highlight-color: transparent;
   }
   button:disabled { opacity: 0.5; cursor: default; }
-  button:focus-visible, a:focus-visible, input:focus-visible, .seg button:focus-visible {
+  button:focus-visible, a:focus-visible, input:focus-visible {
     outline: none;
     box-shadow: var(--focus-ring);
   }
@@ -127,29 +309,6 @@
     flex-shrink: 0;
     font-size: 24px;
     line-height: 1;
-  }
-  .seg {
-    display: flex;
-    gap: 0;
-    padding: 3px;
-    background: var(--track);
-    border-radius: 12px;
-    margin-bottom: 16px;
-  }
-  .seg button {
-    flex: 1 1 auto;
-    min-height: 44px;
-    padding: 8px 8px;
-    border-radius: 10px;
-    color: var(--text-secondary);
-    font-size: 14px;
-    font-weight: 400;
-  }
-  .seg button[aria-selected="true"] {
-    background: var(--card);
-    color: var(--text);
-    font-weight: 600;
-    box-shadow: none;
   }
   .cards { display: flex; flex-direction: column; gap: 12px; list-style: none; margin: 0; padding: 0; }
   .card {
@@ -424,33 +583,39 @@
 
 <main id="app" class="hidden">
   <header class="header">
-    <div class="header-left">
-      <h1 class="title">torr.do</h1>
-      <p class="stats text-secondary" id="stats">Idle</p>
-    </div>
+    <h1 class="title">torr.do</h1>
     <div class="header-right">
-      <span class="text-secondary" id="whoami"></span>
-      <button type="button" class="btn-text hidden" id="usersBtn">Users</button>
-      <button type="button" class="btn-text" id="logoutBtn">Log out</button>
+      <div class="scope hidden" id="scopeSwitch" role="radiogroup" aria-label="Whose torrents">
+        <button type="button" role="radio" data-scope="mine" id="scopeMine" aria-checked="true"></button>
+        <button type="button" role="radio" data-scope="all" aria-checked="false">admin</button>
+      </div>
+      <button type="button" class="avatar" id="avatarBtn" aria-haspopup="dialog"></button>
     </div>
   </header>
 
-  <form id="addForm" class="add-bar">
-    <input type="text" id="magnetInput" placeholder="Paste a magnet link" aria-label="Magnet link or URL" autocomplete="off">
-    <button type="submit" class="btn-primary" aria-label="Add">+</button>
-    <button type="button" class="btn-secondary" id="fileBtn" aria-label="Add .torrent file"></button>
-    <input type="file" id="fileInput" multiple>
-  </form>
+  <div id="torrentsView">
+    <section class="speed" aria-label="Download speed">
+      <div class="speed-top">
+        <div><span class="speed-num" id="speedNum">0</span><span class="speed-unit" id="speedUnit"> KB/s down</span></div>
+        <span class="speed-active" id="activeCount">Idle</span>
+      </div>
+      <svg class="spark" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
+        <path class="area" id="sparkArea" d=""></path>
+        <path class="line" id="sparkLine" d=""></path>
+      </svg>
+    </section>
 
-  <div class="seg" id="tabBar" role="tablist" aria-label="Filter torrents">
-    <button type="button" role="tab" data-tab="mine" aria-selected="true">Mine</button>
-    <button type="button" role="tab" data-tab="all" aria-selected="false">All</button>
-    <button type="button" role="tab" data-tab="active" aria-selected="false">Active</button>
-    <button type="button" role="tab" data-tab="done" aria-selected="false">Done</button>
+    <div class="filters" id="filterBar" role="tablist" aria-label="Filter torrents">
+      <button type="button" role="tab" data-filter="all" aria-selected="true">All</button>
+      <button type="button" role="tab" data-filter="downloading" aria-selected="false">Downloading</button>
+      <button type="button" role="tab" data-filter="ready" aria-selected="false">Ready</button>
+    </div>
+
+    <p class="empty hidden" id="emptyState"></p>
+    <ul class="rows" id="list"></ul>
+
+    <button type="button" class="fab" id="addFab" aria-label="Add torrent" aria-haspopup="dialog"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
   </div>
-
-  <p class="empty hidden" id="emptyState"></p>
-  <ul class="cards" id="list"></ul>
 
   <section id="usersPanel" class="users-panel hidden" aria-label="User management">
     <button type="button" class="btn-text" id="usersBackBtn">Back</button>
@@ -471,6 +636,35 @@
   </section>
 </main>
 
+<dialog class="sheet" id="detailSheet" aria-label="Torrent details">
+  <div class="sheet-grip" aria-hidden="true"></div>
+  <div id="detailBody"></div>
+</dialog>
+
+<dialog class="sheet" id="addSheet" aria-labelledby="addSheetTitle">
+  <div class="sheet-grip" aria-hidden="true"></div>
+  <div class="sheet-head">
+    <h2 id="addSheetTitle">Add torrent</h2>
+    <button type="button" class="btn-text" data-close>Cancel</button>
+  </div>
+  <form id="addForm" class="add-bar">
+    <input type="text" id="magnetInput" placeholder="Paste a magnet link" aria-label="Magnet link or URL" autocomplete="off">
+    <button type="submit" class="btn-primary" aria-label="Add">+</button>
+    <button type="button" class="btn-secondary" id="fileBtn" aria-label="Add .torrent file"></button>
+    <input type="file" id="fileInput" multiple>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="accountSheet" aria-labelledby="whoami">
+  <div class="sheet-grip" aria-hidden="true"></div>
+  <div class="sheet-head">
+    <h2 id="whoami"></h2>
+    <button type="button" class="btn-text" data-close>Done</button>
+  </div>
+  <button type="button" class="btn-text hidden" id="usersBtn">Users</button>
+  <button type="button" class="btn-text" id="logoutBtn">Log out</button>
+</dialog>
+
 <div class="toast" id="toast" aria-live="polite"></div>
 
 <script>
@@ -487,14 +681,29 @@ function saveLink(a) {
 }
 const PAUSED = new Set(["pausedDL", "pausedUP", "stoppedDL", "stoppedUP"]);
 const ERRORS = new Set(["error", "missingFiles"]);
-const TAB_KEY = "torrdo-tab";
-const TABS = ["mine", "all", "active", "done"];
-const storedTab = localStorage.getItem(TAB_KEY);
-// The server tags every torrent a user adds with that user's tag (from api/me); "Mine" filters on it.
+const SCOPE_KEY = "torrdo-scope";
+const FILTER_KEY = "torrdo-filter";
+const SCOPES = ["mine", "all"];
+const FILTERS = ["all", "downloading", "ready"];
+// The old Mine/All/Active/Done tab becomes a scope (whose torrents) plus a filter (which ones).
+(function migrateTab() {
+  const old = localStorage.getItem("torrdo-tab");
+  if (old === null) return;
+  const map = { mine: ["mine", "all"], all: ["all", "all"], active: ["all", "downloading"], done: ["all", "ready"] };
+  const [scope, filter] = map[old] || map.mine;
+  localStorage.setItem(SCOPE_KEY, scope);
+  localStorage.setItem(FILTER_KEY, filter);
+  localStorage.removeItem("torrdo-tab");
+})();
+// The server tags every torrent a user adds with that user's tag (from api/me); the "mine" scope filters on it.
 const isMine = t => !!ui.tag && (t.tags || "").split(",").some(tag => tag.trim() === ui.tag);
+const SPEED_SAMPLES = 100;  // one per 3 s poll: the last ~5 minutes
+let speedHistory = [];
 
 const ui = {
-  tab: TABS.includes(storedTab) ? storedTab : "mine",
+  scope: SCOPES.includes(localStorage.getItem(SCOPE_KEY)) ? localStorage.getItem(SCOPE_KEY) : "mine",
+  filter: FILTERS.includes(localStorage.getItem(FILTER_KEY)) ? localStorage.getItem(FILTER_KEY) : "all",
+  detail: null,  // hash shown in the detail sheet, re-rendered on every poll
   expanded: new Set(),
   confirming: null,
   files: {},
@@ -540,11 +749,18 @@ function resetSessionState() {
   ui.usersResetting = null;
   ui.zipPosting.clear();
   ui.zipState = {};
+  ui.detail = null;
   usersCache = [];
+  speedHistory = [];
+  for (const d of document.querySelectorAll("dialog.sheet")) if (d.open) d.close();
   $("usersList").replaceChildren();
   $("addUserForm").reset();
   $("setupCode").value = "";
   $("whoami").textContent = "";
+  $("avatarBtn").textContent = "";
+  $("avatarBtn").removeAttribute("aria-label");
+  $("scopeMine").textContent = "";
+  $("addForm").reset();
   torrentsCache = [];
 }
 
@@ -580,32 +796,93 @@ async function enterUnauthed() {
   $("app").classList.add("hidden");
 }
 
-function allowedTabs() {
-  return ui.admin ? TABS : ["mine"];
-}
-
 function applyRoleUI() {
   $("usersBtn").classList.toggle("hidden", !ui.admin);
-  const showTabs = ui.admin && ui.view === "torrents";
-  $("tabBar").classList.toggle("hidden", !showTabs);
-  if (!allowedTabs().includes(ui.tab)) setTab("mine");
-  else syncTabButtons();
+  $("scopeSwitch").classList.toggle("hidden", !ui.admin || ui.view !== "torrents");
+  $("scopeMine").textContent = ui.me || "";
+  $("avatarBtn").textContent = (ui.me || "?").charAt(0).toUpperCase();
+  $("avatarBtn").setAttribute("aria-label", "Account: " + (ui.me || ""));
+  syncFilterButtons();
   updateTorrentsViewVisibility();
 }
 
 function updateTorrentsViewVisibility() {
   const torrents = ui.view === "torrents";
-  $("addForm").classList.toggle("hidden", !torrents);
-  $("list").classList.toggle("hidden", !torrents);
+  $("torrentsView").classList.toggle("hidden", !torrents);
   $("usersPanel").classList.toggle("hidden", torrents);
-  if (!torrents) $("emptyState").classList.add("hidden");
 }
 
-function syncTabButtons() {
-  document.querySelectorAll(".seg button").forEach(btn => {
-    const on = btn.dataset.tab === ui.tab;
-    btn.setAttribute("aria-selected", on ? "true" : "false");
+function syncFilterButtons() {
+  document.querySelectorAll("#scopeSwitch button").forEach(btn => {
+    btn.setAttribute("aria-checked", btn.dataset.scope === ui.scope ? "true" : "false");
   });
+  document.querySelectorAll("#filterBar button").forEach(btn => {
+    btn.setAttribute("aria-selected", btn.dataset.filter === ui.filter ? "true" : "false");
+  });
+}
+
+function setScope(scope) {
+  ui.scope = SCOPES.includes(scope) ? scope : "mine";
+  localStorage.setItem(SCOPE_KEY, ui.scope);
+  speedHistory = [];  // the graph shows the visible torrents only
+  syncFilterButtons();
+  renderList();
+}
+
+function setFilter(filter) {
+  ui.filter = FILTERS.includes(filter) ? filter : "all";
+  localStorage.setItem(FILTER_KEY, ui.filter);
+  syncFilterButtons();
+  renderList();
+}
+
+// showModal() gives the sheet focus trapping, Escape to close and a backdrop; a tap on the backdrop closes it too.
+function openSheet(el) {
+  if (!el.open) el.showModal();
+}
+
+function closeSheet(el) {
+  if (el.open) el.close();
+}
+
+document.querySelectorAll("dialog.sheet").forEach(d => {
+  d.addEventListener("click", e => {
+    const r = d.getBoundingClientRect();  // the backdrop counts as the dialog itself, so test the position
+    // e.detail is 0 for keyboard-activated clicks, which report no position
+    const outside = e.target === d && e.detail > 0 && (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right);
+    if (outside || e.target.closest("[data-close]")) closeSheet(d);
+  });
+});
+$("detailSheet").addEventListener("close", () => { ui.detail = null; ui.confirming = null; });
+
+function openDetail(hash) {
+  ui.detail = hash;
+  ui.confirming = null;
+  renderDetail();
+  openSheet($("detailSheet"));
+}
+
+// Filled in by the detail-sheet task: files, zip, pause/resume, remove. Called on every poll while open.
+function renderDetail() {
+  const t = torrentsCache.find(x => x.hash === ui.detail);
+  if (!t) {
+    closeSheet($("detailSheet"));
+    return;
+  }
+  const h = document.createElement("h2");
+  h.textContent = t.name;
+  const head = document.createElement("div");
+  head.className = "sheet-head";
+  head.append(h);
+  $("detailBody").replaceChildren(head);
+}
+
+function openAdd() {
+  openSheet($("addSheet"));
+}
+
+function openAccount() {
+  openSheet($("accountSheet"));
 }
 
 function openUsersPanel() {
@@ -629,6 +906,9 @@ function closeUsersPanel() {
 
 function toast(msg) {
   const el = $("toast");
+  // An open modal sheet sits in the top layer and would cover the toast, so show it inside the topmost sheet.
+  const host = [...document.querySelectorAll("dialog.sheet[open]")].pop() || document.body;
+  if (el.parentNode !== host) host.append(el);
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(toastTimer);
@@ -663,10 +943,6 @@ function formatEta(sec) {
 }
 
 function isPaused(state) { return PAUSED.has(state); }
-
-function isActiveTorrent(t) {
-  return t.progress < 1 && !isPaused(t.state);
-}
 
 function isChecking(state) {
   return state === "metaDL" || (state && state.includes("checking"));
@@ -719,74 +995,6 @@ function svgIcon(kind) {
   return svg;
 }
 
-function torrentIcon(t) {
-  if (t.progress < 1 && isChecking(t.state)) return "spinner";
-  if (t.kind === "folder") return "folder";
-  return "file";
-}
-
-function updateStats(list) {
-  const active = list.filter(isActiveTorrent);
-  if (!active.length) {
-    $("stats").textContent = "Idle";
-    return;
-  }
-  const totalSpeed = active.reduce((s, t) => s + (Number(t.dlspeed) || 0), 0);
-  const spd = formatSpeed(totalSpeed) || "0 B/s";
-  $("stats").textContent = "\u2193 " + spd + " \u00b7 " + active.length + " active";
-}
-
-function filterTab(list) {
-  if (ui.tab === "active") return list.filter(t => t.progress < 1);
-  if (ui.tab === "done") return list.filter(t => t.progress >= 1);
-  if (ui.tab === "mine") return list.filter(isMine);
-  return list;
-}
-
-function emptyMessage() {
-  if (ui.tab === "active") return "Nothing downloading";
-  if (ui.tab === "done") return "No finished torrents yet";
-  if (ui.tab === "mine") {
-    if (!ui.admin) return "Nothing here yet. Add a magnet link or a .torrent file above.";
-    return "Torrents you add show up here";
-  }
-  return "Paste a magnet link to start";
-}
-
-function metaLeft(t) {
-  const done = t.progress >= 1;
-  if (done) return size(t.size);
-  if (t.state === "metaDL") return "Fetching info\u2026";
-  if (ERRORS.has(t.state)) {
-    const p = document.createElement("span");
-    p.className = "danger";
-    p.textContent = "Error";
-    return p;
-  }
-  const pct = (t.progress * 100).toFixed(0) + "%";
-  if (isPaused(t.state)) return "Paused \u00b7 " + pct;
-  const dl = size(t.downloaded != null ? t.downloaded : t.progress * (t.size || 0));
-  return pct + " \u00b7 " + dl + " of " + size(t.size);
-}
-
-function metaRight(t) {
-  if (t.progress >= 1 || t.state === "metaDL" || ERRORS.has(t.state) || isPaused(t.state)) return null;
-  const parts = [];
-  const spd = formatSpeed(t.dlspeed);
-  if (spd) parts.push(spd);
-  const eta = formatEta(t.eta);
-  if (eta) parts.push(eta);
-  return parts.length ? parts.join(" \u00b7 ") : null;
-}
-
-function setTab(tab) {
-  if (!allowedTabs().includes(tab)) tab = "mine";
-  ui.tab = tab;
-  localStorage.setItem(TAB_KEY, tab);
-  syncTabButtons();
-  renderList();
-}
-
 async function loadFiles(hash) {
   if (ui.files[hash] || ui.filesLoading.has(hash)) return;
   const gen = sessionGen;
@@ -805,15 +1013,6 @@ async function loadFiles(hash) {
     ui.filesLoading.delete(hash);
     if (gen === sessionGen) renderList();
   }
-}
-
-function toggleFiles(hash) {
-  if (ui.expanded.has(hash)) ui.expanded.delete(hash);
-  else {
-    ui.expanded.add(hash);
-    loadFiles(hash);
-  }
-  renderList();
 }
 
 async function doAction(path, body, okMsg) {
@@ -948,171 +1147,171 @@ function appendFolderZipUI(container, t) {
   container.append(btn);
 }
 
-function buildCard(t) {
-  const done = t.progress >= 1;
-  const card = document.createElement("li");
-  card.className = "card";
-
-  const head = document.createElement("div");
-  head.className = "card-head";
-  const iconWrap = document.createElement("div");
-  iconWrap.className = "icon-wrap" + (torrentIcon(t) === "spinner" ? " accent" : "");
-  iconWrap.append(svgIcon(torrentIcon(t)));
-  const name = document.createElement("div");
-  name.className = "name";
-  name.textContent = t.name;
-  head.append(iconWrap, name);
-  card.append(head);
-
-  if (!done) {
-    const prog = document.createElement("div");
-    prog.className = "prog";
-    const fill = document.createElement("span");
-    fill.style.width = Math.min(100, t.progress * 100) + "%";
-    prog.append(fill);
-    card.append(prog);
-  }
-
-  const metaRow = document.createElement("div");
-  metaRow.className = "meta-row";
-  const left = metaLeft(t);
-  const leftEl = document.createElement("span");
-  if (left instanceof Node) leftEl.append(left);
-  else leftEl.textContent = left;
-  metaRow.append(leftEl);
-  const rightText = metaRight(t);
-  if (rightText) {
-    const right = document.createElement("span");
-    right.textContent = rightText;
-    metaRow.append(right);
-  }
-  card.append(metaRow);
-
-  if (done) {
-    const saveRow = document.createElement("div");
-    if (t.kind === "folder") appendFolderZipUI(saveRow, t);
-    else {
-      const pill = document.createElement("a");
-      pill.className = "pill";
-      pill.href = "dl/" + t.hash + "?t=" + encodeURIComponent(t.token);
-      saveLink(pill);
-      pill.textContent = "Save file";
-      saveRow.append(pill);
-    }
-    card.append(saveRow);
-  }
-
-  if (done && t.kind === "folder") {
-    const ft = document.createElement("button");
-    ft.type = "button";
-    ft.className = "btn-text files-toggle";
-    ft.textContent = ui.expanded.has(t.hash) ? "Hide files" : "Files";
-    ft.addEventListener("click", () => toggleFiles(t.hash));
-    card.append(ft);
-
-    if (ui.expanded.has(t.hash)) {
-      const ul = document.createElement("ul");
-      ul.className = "file-list";
-      if (ui.filesLoading.has(t.hash)) {
-        const li = document.createElement("li");
-        li.className = "text-secondary";
-        li.textContent = "Loading\u2026";
-        ul.append(li);
-      } else if (ui.files[t.hash]) {
-        for (const f of ui.files[t.hash]) {
-          const li = document.createElement("li");
-          const fn = document.createElement("span");
-          fn.className = "fname";
-          const nameSpan = document.createElement("span");
-          nameSpan.textContent = f.name;
-          const sz = document.createElement("span");
-          sz.className = "text-secondary";
-          sz.textContent = " \u00b7 " + size(f.size);
-          fn.append(nameSpan, sz);
-          li.append(fn);
-          if (f.progress != null && f.progress < 1) {
-            const pct = document.createElement("span");
-            pct.className = "text-secondary";
-            pct.textContent = (f.progress * 100).toFixed(0) + "%";
-            li.append(pct);
-          } else {
-            const a = document.createElement("a");
-            a.className = "pill";
-            a.href = "dl/" + t.hash + "/" + f.index + "?t=" + encodeURIComponent(t.token);
-            saveLink(a);
-            a.textContent = "Save";
-            li.append(a);
-          }
-          ul.append(li);
-        }
-      }
-      card.append(ul);
-    }
-  }
-
-  const actions = document.createElement("div");
-  actions.className = "card-actions";
-  const pauseBtn = document.createElement("button");
-  pauseBtn.type = "button";
-  const paused = isPaused(t.state);
-  pauseBtn.textContent = paused ? "Resume" : "Pause";
-  pauseBtn.addEventListener("click", () => {
-    doAction(paused ? "api/resume" : "api/pause", { hash: t.hash }, paused ? "Resumed" : "Paused");
-  });
-  const remBtn = document.createElement("button");
-  remBtn.type = "button";
-  remBtn.textContent = "Remove";
-  remBtn.addEventListener("click", () => {
-    ui.confirming = t.hash;
-    renderList();
-  });
-  actions.append(pauseBtn, remBtn);
-  card.append(actions);
-
-  if (ui.confirming === t.hash) {
-    const box = document.createElement("div");
-    box.className = "confirm-box";
-    const q = document.createElement("p");
-    q.textContent = "Remove this torrent?";
-    const btns = document.createElement("div");
-    btns.className = "confirm-btns";
-    const keep = document.createElement("button");
-    keep.type = "button";
-    keep.className = "btn-text";
-    keep.textContent = "Remove torrent";
-    keep.addEventListener("click", () => {
-      ui.confirming = null;
-      doAction("api/delete", { hash: t.hash, deleteFiles: false }, "Removed");
-    });
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "btn-text btn-danger-text";
-    del.textContent = "Remove and delete files";
-    del.addEventListener("click", () => {
-      ui.confirming = null;
-      doAction("api/delete", { hash: t.hash, deleteFiles: true }, "Removed");
-    });
-    const cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.className = "btn-text";
-    cancel.textContent = "Cancel";
-    cancel.addEventListener("click", () => {
-      ui.confirming = null;
-      renderList();
-    });
-    btns.append(keep, del, cancel);
-    box.append(q, btns);
-    card.append(box);
-  }
-
-  return card;
+// One state per torrent, each with its own color (the st-* classes): dl, ready, paused, error, meta.
+function torrentState(t) {
+  if (t.progress >= 1) return "ready";
+  if (ERRORS.has(t.state)) return "error";
+  if (isChecking(t.state)) return "meta";
+  if (isPaused(t.state)) return "paused";
+  return "dl";
 }
 
-function renderList() {
+// A stable hue per torrent from its info hash, and the first letter or digit of its name.
+function tileHue(hash) {
+  return parseInt(String(hash).slice(0, 6), 16) % 360 || 0;
+}
+
+function tileLetter(name) {
+  const m = String(name || "").match(/[\p{L}\p{N}]/u);
+  return m ? m[0].toUpperCase() : "#";
+}
+
+// The visible list: an admin's scope first (regular users only ever get their own torrents from the server).
+function scoped(list) {
+  return ui.admin && ui.scope === "mine" ? list.filter(isMine) : list;
+}
+
+function applyFilter(list) {
+  if (ui.filter === "downloading") return list.filter(t => t.progress < 1);
+  if (ui.filter === "ready") return list.filter(t => t.progress >= 1);
+  return list;
+}
+
+function updateCounts(list) {
+  const counts = {
+    all: list.length,
+    downloading: list.filter(t => t.progress < 1).length,
+    ready: list.filter(t => t.progress >= 1).length,
+  };
+  const labels = { all: "All", downloading: "Downloading", ready: "Ready" };
+  document.querySelectorAll("#filterBar button").forEach(btn => {
+    btn.textContent = labels[btn.dataset.filter] + " " + counts[btn.dataset.filter];
+  });
+}
+
+function speedParts(bps) {
+  const s = formatSpeed(bps) || "0 KB/s";
+  const i = s.indexOf(" ");
+  return [s.slice(0, i), s.slice(i)];
+}
+
+// Speed card: total download speed of the visible torrents, sampled once per poll, drawn as a sparkline.
+function updateSpeed(list, sample) {
+  const active = list.filter(t => torrentState(t) === "dl");
+  const total = active.reduce((s, t) => s + (Number(t.dlspeed) || 0), 0);
+  if (sample) {
+    speedHistory.push(total);
+    if (speedHistory.length > SPEED_SAMPLES) speedHistory.shift();
+  }
+  const [num, unit] = speedParts(total);
+  $("speedNum").textContent = num;
+  $("speedUnit").textContent = unit + " down";
+  $("activeCount").textContent = active.length ? active.length + " active" : "Idle";
+  const n = speedHistory.length;
+  if (n < 2) {
+    $("sparkLine").setAttribute("d", "");
+    $("sparkArea").setAttribute("d", "");
+    return;
+  }
+  const max = Math.max(...speedHistory) * 1.25 || 1;  // headroom so a steady speed sits mid-graph
+  const pts = speedHistory.map((v, i) => (i / (n - 1) * 100).toFixed(2) + " " + (38 - v / max * 34).toFixed(2));
+  const line = "M" + pts.join(" L");
+  $("sparkLine").setAttribute("d", line);
+  $("sparkArea").setAttribute("d", line + " L100 40 L0 40 Z");
+}
+
+function emptyMessage() {
+  if (ui.filter === "downloading") return "Nothing downloading";
+  if (ui.filter === "ready") return "Nothing finished yet";
+  if (ui.admin && ui.scope === "all") return "No torrents yet. Tap + to add one.";
+  return "Nothing here yet. Tap + to add a magnet link or a .torrent file.";
+}
+
+function rowMeta(t, st) {
+  if (st === "ready") return "Ready · " + size(t.size);
+  if (st === "error") return t.state === "missingFiles" ? "Error · files missing on disk" : "Error";
+  if (st === "meta") return t.state === "metaDL" ? "Asking peers for the file list…" : "Checking files…";
+  const pct = (t.progress * 100).toFixed(0) + "%";
+  const dl = size(t.downloaded != null ? t.downloaded : t.progress * (t.size || 0));
+  if (st === "paused") return pct + " · " + dl + " of " + size(t.size);
+  const parts = [formatSpeed(t.dlspeed), formatEta(t.eta) && formatEta(t.eta) + " left"].filter(Boolean);
+  return parts.length ? parts.join(" · ") : dl + " of " + size(t.size);
+}
+
+const CHIPS = { paused: "Paused", error: null, meta: "Fetching info" };
+
+function chevron() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  for (const [k, v] of Object.entries({ width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+    "stroke-width": 2.4, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
+  const p = document.createElementNS(ns, "path");
+  p.setAttribute("d", "M9 5l7 7-7 7");
+  svg.append(p);
+  return svg;
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function buildRow(t) {
+  const st = torrentState(t);
+  const row = el("li", "row st-" + st);
+
+  const main = el("button", "row-main");
+  main.type = "button";
+  main.setAttribute("aria-haspopup", "dialog");
+  main.addEventListener("click", () => openDetail(t.hash));
+  const tile = el("span", "tile", tileLetter(t.name));
+  tile.style.setProperty("--h", tileHue(t.hash));
+  tile.setAttribute("aria-hidden", "true");
+
+  const body = el("span", "row-body");
+  const top = el("span", "row-top");
+  top.append(el("span", "row-name", t.name));
+  if (st === "dl") top.append(el("span", "pct", (t.progress * 100).toFixed(0) + "%"));
+  else if (CHIPS[st]) top.append(el("span", "chip", CHIPS[st]));
+  body.append(top);
+  if (st !== "ready" && st !== "error") {
+    const bar = el("span", "bar");
+    const fill = el("span");
+    fill.style.width = Math.min(100, t.progress * 100) + "%";
+    bar.append(fill);
+    body.append(bar);
+  }
+  body.append(el("span", "row-meta", rowMeta(t, st)));
+  main.append(tile, body);
+  row.append(main);
+
+  if (st === "ready" && t.kind !== "folder") {
+    const save = el("a", "row-save", "Save");
+    save.href = "dl/" + t.hash + "?t=" + encodeURIComponent(t.token);
+    save.setAttribute("aria-label", "Save " + t.name + " to iPhone");
+    saveLink(save);
+    row.append(save);
+  } else if (st === "ready" || st === "error") {
+    const go = el("button", "row-go");
+    go.type = "button";
+    go.setAttribute("aria-label", (st === "ready" ? "Files of " : "Details for ") + t.name);
+    go.setAttribute("aria-haspopup", "dialog");
+    go.append(chevron());
+    go.addEventListener("click", () => openDetail(t.hash));
+    row.append(go);
+  }
+  return row;
+}
+
+function renderList(sample) {
+  const sorted = scoped([...torrentsCache].sort((a, b) => (b.added_on || 0) - (a.added_on || 0)));
+  updateSpeed(sorted, sample);
+  if (ui.detail) renderDetail();
   if (ui.view !== "torrents") return;
-  const sorted = [...torrentsCache].sort((a, b) => (b.added_on || 0) - (a.added_on || 0));
-  updateStats(sorted);
-  const filtered = filterTab(sorted);
+  updateCounts(sorted);
+  const filtered = applyFilter(sorted);
   const empty = $("emptyState");
   const list = $("list");
   if (!filtered.length) {
@@ -1122,9 +1321,8 @@ function renderList() {
     return;
   }
   empty.classList.add("hidden");
-  list.replaceChildren(...filtered.map(buildCard));
+  list.replaceChildren(...filtered.map(buildRow));
 }
-
 function showUsersErr(msg) {
   const el = $("usersErr");
   if (!msg) {
@@ -1341,8 +1539,7 @@ async function refresh() {
     showApp(true);
     torrentsCache = await r.json();
     applyTorrentsZipToasts(torrentsCache);
-    if (ui.view === "torrents") renderList();
-    else updateStats([...torrentsCache].sort((a, b) => (b.added_on || 0) - (a.added_on || 0)));
+    renderList(true);
   } catch (e) {
     if (gen !== sessionGen) return;
     if (e.message !== "login") toast(e.message);
@@ -1467,7 +1664,7 @@ $("logoutBtn").addEventListener("click", async () => {
   void enterUnauthed();
 });
 
-$("usersBtn").addEventListener("click", () => openUsersPanel());
+$("usersBtn").addEventListener("click", () => { closeSheet($("accountSheet")); openUsersPanel(); });
 $("usersBackBtn").addEventListener("click", () => closeUsersPanel());
 
 $("addUserForm").addEventListener("submit", async e => {
@@ -1502,10 +1699,15 @@ $("addUserForm").addEventListener("submit", async e => {
   }
 });
 
-document.querySelectorAll(".seg button").forEach(btn => {
-  btn.addEventListener("click", () => setTab(btn.dataset.tab));
+document.querySelectorAll("#scopeSwitch button").forEach(btn => {
+  btn.addEventListener("click", () => setScope(btn.dataset.scope));
 });
-syncTabButtons();
+document.querySelectorAll("#filterBar button").forEach(btn => {
+  btn.addEventListener("click", () => setFilter(btn.dataset.filter));
+});
+syncFilterButtons();
+$("addFab").addEventListener("click", () => openAdd());
+$("avatarBtn").addEventListener("click", () => openAccount());
 
 refresh();
 setInterval(() => {
