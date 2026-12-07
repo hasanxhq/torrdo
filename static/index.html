@@ -287,30 +287,65 @@
     justify-content: center;
   }
   .btn-danger-text { color: var(--danger); font-weight: 600; }
-  .add-bar {
+  .add-sheet { display: flex; flex-direction: column; gap: 12px; }
+  .add-field-row {
     display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 8px;
-    margin-bottom: 16px;
-    align-items: stretch;
   }
-  .add-bar input[type="text"] {
-    flex: 1;
-    min-width: 0;
+  .add-field-row label { font-size: 15px; font-weight: 600; color: var(--text); }
+  .add-sheet input[type="text"] {
+    width: 100%;
+    height: 48px;
     font: inherit;
     font-size: 16px;
-    padding: 12px 14px;
+    padding: 0 14px;
     border-radius: 12px;
     border: 1px solid var(--border);
-    background: var(--card);
+    background: var(--bg);
     color: var(--text);
   }
-  .add-bar .btn-primary {
-    width: 48px;
-    padding: 0;
-    flex-shrink: 0;
-    font-size: 24px;
-    line-height: 1;
+  .add-submit { width: 100%; height: 48px; }
+  .sheet-divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 4px 0;
+    font-size: 14px;
+    color: var(--text-secondary);
   }
+  .sheet-divider::before, .sheet-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+  .add-file-btn { width: 100%; height: 48px; gap: 8px; font-weight: 600; font-size: 15px; }
+  .account-head-text { min-width: 0; }
+  .account-head-text h2 { margin: 0; }
+  .account-role { margin: 4px 0 0; font-size: 14px; }
+  .sheet-list {
+    display: flex;
+    flex-direction: column;
+    background: var(--card);
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .sheet-row {
+    width: 100%;
+    min-height: 48px;
+    padding: 12px 16px;
+    border-radius: 0;
+    text-align: left;
+    font-size: 16px;
+    font-weight: 400;
+    color: var(--text);
+    border-bottom: 1px solid var(--border);
+  }
+  .sheet-row:last-child { border-bottom: none; }
+  .sheet-row.btn-danger-text { color: var(--error-ink); }
   .cards { display: flex; flex-direction: column; gap: 12px; list-style: none; margin: 0; padding: 0; }
   .card {
     background: var(--card);
@@ -642,22 +677,32 @@
     <h2 id="addSheetTitle">Add torrent</h2>
     <button type="button" class="btn-text" data-close>Cancel</button>
   </div>
-  <form id="addForm" class="add-bar">
-    <input type="text" id="magnetInput" placeholder="Paste a magnet link" aria-label="Magnet link or URL" autocomplete="off">
-    <button type="submit" class="btn-primary" aria-label="Add">+</button>
-    <button type="button" class="btn-secondary" id="fileBtn" aria-label="Add .torrent file"></button>
-    <input type="file" id="fileInput" multiple>
+  <form id="addForm" class="add-sheet">
+    <div class="add-field-row">
+      <label for="magnetInput">Magnet link or .torrent URL</label>
+      <button type="button" class="btn-text" id="pasteBtn">Paste</button>
+    </div>
+    <input type="text" id="magnetInput" placeholder="magnet:?xt=… or https://…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button type="submit" class="btn-primary add-submit" id="addSubmitBtn">Add</button>
+    <p class="sheet-divider" role="presentation">or</p>
+    <button type="button" class="btn-secondary add-file-btn" id="fileBtn">Choose .torrent files</button>
+    <input type="file" id="fileInput" accept=".torrent,application/x-bittorrent" multiple>
   </form>
 </dialog>
 
 <dialog class="sheet" tabindex="-1" id="accountSheet" aria-labelledby="whoami">
   <div class="sheet-grip" aria-hidden="true"></div>
   <div class="sheet-head">
-    <h2 id="whoami"></h2>
+    <div class="account-head-text">
+      <h2 id="whoami"></h2>
+      <p class="text-secondary account-role" id="accountRole"></p>
+    </div>
     <button type="button" class="btn-text" data-close>Done</button>
   </div>
-  <button type="button" class="btn-text hidden" id="usersBtn">Users</button>
-  <button type="button" class="btn-text" id="logoutBtn">Log out</button>
+  <div class="sheet-list" role="group" aria-label="Account">
+    <button type="button" class="sheet-row hidden" id="usersBtn">Users</button>
+    <button type="button" class="sheet-row btn-danger-text" id="logoutBtn">Log out</button>
+  </div>
 </dialog>
 
 <div class="toast" id="toast" aria-live="polite"></div>
@@ -753,6 +798,7 @@ function resetSessionState() {
   $("addUserForm").reset();
   $("setupCode").value = "";
   $("whoami").textContent = "";
+  $("accountRole").textContent = "";
   $("avatarBtn").textContent = "";
   $("avatarBtn").removeAttribute("aria-label");
   $("scopeMine").textContent = "";
@@ -794,6 +840,7 @@ async function enterUnauthed() {
 
 function applyRoleUI() {
   $("usersBtn").classList.toggle("hidden", !ui.admin);
+  if (ui.me) $("accountRole").textContent = ui.admin ? "Admin" : "User";
   $("scopeSwitch").classList.toggle("hidden", !ui.admin || ui.view !== "torrents");
   $("scopeMine").textContent = ui.me || "";
   $("avatarBtn").textContent = (ui.me || "?").charAt(0).toUpperCase();
@@ -1702,6 +1749,7 @@ async function addTorrents(fd, clear) {
   toast("Added");
   if (clear.magnet) $("magnetInput").value = "";
   if (clear.files) $("fileInput").value = "";
+  closeSheet($("addSheet"));
   await refresh();
 }
 
@@ -1778,15 +1826,41 @@ $("addForm").addEventListener("submit", async e => {
   const fd = new FormData();
   fd.append("urls", urls);
   const gen = sessionGen;
+  const submitBtn = $("addSubmitBtn");
+  submitBtn.disabled = true;
   try {
     await addTorrents(fd, { magnet: true });
   } catch (err) {
     if (gen !== sessionGen) return;
     if (err.message !== "login") toast(err.message);
+  } finally {
+    if (gen === sessionGen) submitBtn.disabled = false;
   }
 });
 
-$("fileBtn").append(svgIcon("upload"));
+$("pasteBtn").addEventListener("click", async () => {
+  const input = $("magnetInput");
+  if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
+    toast("Long-press the box to paste");
+    input.focus();
+    return;
+  }
+  const gen = sessionGen;
+  try {
+    const text = await navigator.clipboard.readText();
+    if (gen !== sessionGen) return;
+    input.value = text;
+  } catch (_) {
+    if (gen !== sessionGen) return;
+    toast("Long-press the box to paste");
+    input.focus();
+  }
+});
+
+{
+  const btn = $("fileBtn");
+  btn.insertBefore(svgIcon("upload"), btn.firstChild);
+}
 $("fileBtn").addEventListener("click", () => $("fileInput").click());
 
 $("fileInput").addEventListener("change", async () => {
@@ -1795,11 +1869,15 @@ $("fileInput").addEventListener("change", async () => {
   const fd = new FormData();
   for (const f of files) fd.append("torrents", f, f.name);
   const gen = sessionGen;
+  const submitBtn = $("addSubmitBtn");
+  submitBtn.disabled = true;
   try {
     await addTorrents(fd, { files: true });
   } catch (err) {
     if (gen !== sessionGen) return;
     if (err.message !== "login") toast(err.message);
+  } finally {
+    if (gen === sessionGen) submitBtn.disabled = false;
   }
 });
 
