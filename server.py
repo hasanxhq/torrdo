@@ -29,7 +29,7 @@ import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.1.1"  # the only place the version lives
+__version__ = "0.2.0"  # the only place the version lives
 
 QBIT = os.environ.get("QBIT_URL", "http://127.0.0.1:8080").rstrip("/")
 QBIT_USER = os.environ.get("QBIT_USER", "")
