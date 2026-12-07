@@ -265,7 +265,7 @@
     outline: none;
     box-shadow: var(--focus-ring);
   }
-  .btn-text { font-size: 15px; font-weight: 400; padding: 8px 4px; min-height: 44px; }
+  .btn-text { font-size: 15px; font-weight: 400; padding: 8px 4px; min-width: 44px; min-height: 44px; }
   .btn-primary {
     background: var(--accent);
     color: var(--btn-primary-fg);
@@ -320,32 +320,6 @@
     flex-direction: column;
     gap: 10px;
   }
-  .card-head {
-    display: flex;
-    gap: 10px;
-    align-items: flex-start;
-  }
-  .icon-wrap {
-    flex-shrink: 0;
-    width: 24px;
-    height: 24px;
-    margin-top: 2px;
-    color: var(--text-secondary);
-  }
-  .icon-wrap.accent { color: var(--accent); }
-  @keyframes spin {
-    to { transform: rotate(360deg); }
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .spinner { animation: spin 1s linear infinite; }
-  }
-  .name {
-    flex: 1;
-    min-width: 0;
-    word-break: break-word;
-    overflow-wrap: anywhere;
-    font-weight: 400;
-  }
   .prog {
     height: 5px;
     background: var(--track);
@@ -359,25 +333,20 @@
     border-radius: 3px;
     width: 0%;
   }
-  .meta-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    font-size: 14px;
-    color: var(--text-secondary);
-  }
-  .meta-row > span:last-child { text-align: right; flex-shrink: 0; }
   .pill {
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 8px 14px;
     border-radius: 999px;
     background: var(--accent-tint);
-    color: var(--accent);
+    color: var(--accent-ink);
     font-weight: 600;
     font-size: 14px;
     text-decoration: none;
+    min-width: 44px;
     min-height: 44px;
-    line-height: 28px;
+    flex-shrink: 0;
   }
   button.pill {
     border: none;
@@ -397,22 +366,45 @@
     gap: 8px;
   }
   .zip-err {
-    margin: 0;
+    margin: 0 0 8px;
     color: var(--danger);
     font-size: 14px;
   }
-  .card-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 16px;
-    align-items: center;
-  }
-  .card-actions button {
-    font-size: 15px;
+  .detail { display: flex; flex-direction: column; gap: 16px; }
+  .detail-head { align-items: flex-start; margin-bottom: 0; }
+  .detail-head .btn-text { flex-shrink: 0; }
+  .detail-title { flex: 1; min-width: 0; }
+  .detail-state {
+    margin: 4px 0 0;
+    font-size: 14px;
     font-weight: 600;
-    padding: 8px 4px;
+    color: var(--c-ink);
+    font-variant-numeric: tabular-nums;
   }
-  .files-toggle { font-weight: 600; }
+  .detail-save {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 48px;
+    padding: 12px 20px;
+    border-radius: 14px;
+    background: var(--ready);
+    color: var(--ready-fg);
+    font-weight: 700;
+    font-size: 16px;
+    text-decoration: none;
+    text-align: center;
+  }
+  .detail-zip { display: flex; flex-direction: column; gap: 8px; }
+  .detail-zip .prog { margin-top: 8px; }
+  .detail-note { margin: 0; }
+  .detail-files { display: flex; flex-direction: column; gap: 8px; }
+  .detail-section-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-secondary); }
+  .detail-fname { color: var(--text); }
+  .detail-file-pct { font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .detail-actions { display: flex; gap: 10px; padding-top: 4px; }
+  .detail-actions button { flex: 1; font-weight: 600; padding: 10px 14px; }
   .file-list {
     list-style: none;
     margin: 0;
@@ -446,7 +438,7 @@
   }
   .confirm-box p { margin: 0; font-size: 14px; font-weight: 600; }
   .confirm-btns { display: flex; flex-wrap: wrap; gap: 8px; }
-  .confirm-btns button { font-size: 14px; }
+  .confirm-btns button { font-size: 14px; padding: 8px 10px; }
   .empty {
     text-align: center;
     padding: 32px 16px;
@@ -704,10 +696,10 @@ const ui = {
   scope: SCOPES.includes(localStorage.getItem(SCOPE_KEY)) ? localStorage.getItem(SCOPE_KEY) : "mine",
   filter: FILTERS.includes(localStorage.getItem(FILTER_KEY)) ? localStorage.getItem(FILTER_KEY) : "all",
   detail: null,  // hash shown in the detail sheet, re-rendered on every poll
-  expanded: new Set(),
   confirming: null,
   files: {},
   filesLoading: new Set(),
+  filesFailed: new Set(),
   tag: null,
   admin: false,
   me: null,
@@ -737,10 +729,10 @@ async function api(path, opts = {}) {
 }
 
 function resetSessionState() {
-  ui.expanded.clear();
   ui.confirming = null;
   ui.files = {};
   ui.filesLoading.clear();
+  ui.filesFailed.clear();
   ui.tag = null;
   ui.admin = false;
   ui.me = null;
@@ -753,6 +745,7 @@ function resetSessionState() {
   usersCache = [];
   speedHistory = [];
   for (const d of document.querySelectorAll("dialog.sheet")) if (d.open) d.close();
+  $("detailBody").replaceChildren();
   $("usersList").replaceChildren();
   $("addUserForm").reset();
   $("setupCode").value = "";
@@ -853,28 +846,193 @@ document.querySelectorAll("dialog.sheet").forEach(d => {
     if (outside || e.target.closest("[data-close]")) closeSheet(d);
   });
 });
-$("detailSheet").addEventListener("close", () => { ui.detail = null; ui.confirming = null; });
+$("detailSheet").addEventListener("close", () => {
+  ui.detail = null;
+  ui.confirming = null;
+  $("detailBody").replaceChildren();
+});
+
+function shortFileName(name) {
+  const s = String(name || "");
+  const i = s.indexOf("/");
+  return i >= 0 && i < s.length - 1 ? s.slice(i + 1) : s;
+}
 
 function openDetail(hash) {
   ui.detail = hash;
   ui.confirming = null;
+  ui.filesFailed.delete(hash);
   renderDetail();
   openSheet($("detailSheet"));
 }
 
-// Filled in by the detail-sheet task: files, zip, pause/resume, remove. Called on every poll while open.
+function renderDetailFiles(t) {
+  if (!ui.files[t.hash] && !ui.filesLoading.has(t.hash) && !ui.filesFailed.has(t.hash)) {
+    void loadFiles(t.hash);
+  }
+  const sec = el("div", "detail-files");
+  sec.append(el("h3", "detail-section-title", "Files"));
+  const ul = el("ul", "file-list");
+  if (ui.filesLoading.has(t.hash)) {
+    ul.append(el("li", "text-secondary", "Loading\u2026"));
+  } else if (ui.filesFailed.has(t.hash) && !ui.files[t.hash]) {
+    const li = el("li");
+    li.append(el("span", "text-secondary", "Could not load files"));
+    const retry = el("button", "pill", "Try again");
+    retry.type = "button";
+    retry.dataset.key = "files-retry";
+    retry.addEventListener("click", () => {
+      ui.filesFailed.delete(t.hash);
+      void loadFiles(t.hash);
+      renderDetail();
+    });
+    li.append(retry);
+    ul.append(li);
+  } else if (ui.files[t.hash]) {
+    if (!ui.files[t.hash].length) {
+      ul.append(el("li", "text-secondary", "No files yet"));
+    } else {
+      for (const f of ui.files[t.hash]) {
+        const li = el("li");
+        const displayName = shortFileName(f.name);
+        const fn = el("span", "fname");
+        fn.append(el("span", "detail-fname", displayName), el("span", "text-secondary", " \u00b7 " + size(f.size)));
+        li.append(fn);
+        if (f.progress != null && f.progress < 1) {
+          li.append(el("span", "text-secondary detail-file-pct", (f.progress * 100).toFixed(0) + "%"));
+        } else {
+          const a = el("a", "pill", "Save");
+          a.href = "dl/" + t.hash + "/" + f.index + "?t=" + encodeURIComponent(t.token);
+          saveLink(a);
+          a.setAttribute("aria-label", "Save " + displayName);
+          a.dataset.key = "file-" + f.index;
+          li.append(a);
+        }
+        ul.append(li);
+      }
+    }
+  }
+  sec.append(ul);
+  return sec;
+}
+
+function renderDetailConfirm(t) {
+  const box = el("div", "confirm-box");
+  box.append(el("p", null, "Remove this torrent?"));
+  const btns = el("div", "confirm-btns");
+  const removeWith = (deleteFiles, key, cls, label) => {
+    const btn = el("button", cls, label);
+    btn.type = "button";
+    btn.dataset.key = key;
+    btn.addEventListener("click", () => {
+      void doAction("api/delete", { hash: t.hash, deleteFiles }, "Removed", () => {
+        delete ui.files[t.hash];
+        if (ui.detail === t.hash) closeSheet($("detailSheet"));
+      });
+    });
+    return btn;
+  };
+  const cancel = el("button", "btn-text", "Cancel");
+  cancel.type = "button";
+  cancel.dataset.key = "confirm-cancel";
+  cancel.addEventListener("click", () => {
+    ui.confirming = null;
+    renderDetail();
+  });
+  btns.append(
+    removeWith(false, "confirm-keep", "btn-text", "Remove torrent"),
+    removeWith(true, "confirm-delete", "btn-text btn-danger-text", "Remove and delete files"),
+    cancel,
+  );
+  box.append(btns);
+  return box;
+}
+
 function renderDetail() {
   const t = torrentsCache.find(x => x.hash === ui.detail);
   if (!t) {
     closeSheet($("detailSheet"));
     return;
   }
-  const h = document.createElement("h2");
-  h.textContent = t.name;
-  const head = document.createElement("div");
-  head.className = "sheet-head";
-  head.append(h);
-  $("detailBody").replaceChildren(head);
+  const sheet = $("detailSheet");
+  const body = $("detailBody");
+  const active = document.activeElement;
+  const focusKey = active && body.contains(active) ? active.dataset.key : null;
+  const scrollTop = sheet.open ? sheet.scrollTop : 0;
+
+  const st = torrentState(t);
+  const wrap = el("div", "detail st-" + st);
+
+  const head = el("div", "sheet-head detail-head");
+  const tile = el("span", "tile", tileLetter(t.name));
+  tile.style.setProperty("--h", tileHue(t.hash));
+  tile.setAttribute("aria-hidden", "true");
+  const titleWrap = el("div", "detail-title");
+  titleWrap.append(el("h2", null, t.name), el("p", "detail-state", rowMeta(t, st)));
+  const doneBtn = el("button", "btn-text", "Done");
+  doneBtn.type = "button";
+  doneBtn.setAttribute("data-close", "");
+  doneBtn.dataset.key = "close";
+  head.append(tile, titleWrap, doneBtn);
+  wrap.append(head);
+
+  if (t.progress < 1) {
+    const bar = el("div", "bar");
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-label", "Download progress");
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", "100");
+    if (st !== "meta") bar.setAttribute("aria-valuenow", String(Math.min(100, Math.round(t.progress * 100))));
+    const fill = el("span");
+    fill.style.width = Math.min(100, t.progress * 100) + "%";
+    bar.append(fill);
+    wrap.append(bar);
+  }
+
+  if (t.progress >= 1 && t.kind !== "folder") {
+    const save = el("a", "detail-save", "Save to iPhone");
+    save.href = "dl/" + t.hash + "?t=" + encodeURIComponent(t.token);
+    saveLink(save);
+    save.dataset.key = "save";
+    wrap.append(save);
+  }
+
+  if (t.progress >= 1 && t.kind === "folder") {
+    const zipSec = el("div", "detail-zip");
+    const zipBox = el("div");
+    appendFolderZipUI(zipBox, t);
+    zipSec.append(zipBox, el("p", "text-secondary detail-note", "A prepared zip can resume. You can also save files one by one below."));
+    wrap.append(zipSec);
+  }
+
+  if (t.kind === "folder") wrap.append(renderDetailFiles(t));
+
+  const actions = el("div", "detail-actions");
+  const paused = isPaused(t.state);
+  const pauseBtn = el("button", "btn-secondary", paused ? "Resume" : "Pause");
+  pauseBtn.type = "button";
+  pauseBtn.dataset.key = "pause";
+  pauseBtn.addEventListener("click", () => {
+    void doAction(paused ? "api/resume" : "api/pause", { hash: t.hash }, paused ? "Resumed" : "Paused");
+  });
+  const remBtn = el("button", "btn-secondary btn-danger-text", "Remove\u2026");
+  remBtn.type = "button";
+  remBtn.dataset.key = "remove";
+  remBtn.addEventListener("click", () => {
+    ui.confirming = t.hash;
+    renderDetail();
+  });
+  actions.append(pauseBtn, remBtn);
+  wrap.append(actions);
+
+  if (ui.confirming === t.hash) wrap.append(renderDetailConfirm(t));
+
+  body.replaceChildren(wrap);
+  if (sheet.open) sheet.scrollTop = scrollTop;
+  if (focusKey) {
+    const next = [...body.querySelectorAll("[data-key]")].find(n => n.dataset.key === focusKey);
+    if (next && !next.disabled) next.focus({ preventScroll: true });
+  }
 }
 
 function openAdd() {
@@ -965,27 +1123,6 @@ function svgIcon(kind) {
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
 
-  if (kind === "spinner") {
-    svg.classList.add("spinner");
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", "M12 2a10 10 0 0 1 10 10");
-    svg.append(path);
-    return svg;
-  }
-  if (kind === "folder") {
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", "M4 5h5l2 2h9v12H4V5z");
-    svg.append(path);
-    return svg;
-  }
-  if (kind === "file") {
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6z");
-    const line = document.createElementNS(ns, "path");
-    line.setAttribute("d", "M14 2v6h6");
-    svg.append(path, line);
-    return svg;
-  }
   if (kind === "upload") {
     const path = document.createElementNS(ns, "path");
     path.setAttribute("d", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12");
@@ -1005,21 +1142,23 @@ async function loadFiles(hash) {
     const files = await r.json();
     if (gen !== sessionGen) return;
     ui.files[hash] = files;
+    ui.filesFailed.delete(hash);
   } catch (e) {
     if (gen !== sessionGen) return;
+    ui.filesFailed.add(hash);
     if (e.message !== "login") toast(e.message);
-    ui.expanded.delete(hash);
   } finally {
     ui.filesLoading.delete(hash);
     if (gen === sessionGen) renderList();
   }
 }
 
-async function doAction(path, body, okMsg) {
+async function doAction(path, body, okMsg, onDone) {
   const gen = sessionGen;
   try {
     await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (gen !== sessionGen) return;
+    if (onDone) onDone();
     toast(okMsg);
     await refresh();
   } catch (e) {
@@ -1086,6 +1225,7 @@ function appendFolderZipUI(container, t) {
     pill.href = "dl/" + t.hash + "?t=" + encodeURIComponent(t.token);
     saveLink(pill);
     pill.textContent = "Save zip";
+    pill.dataset.key = "zip";
     const sz = document.createElement("span");
     sz.className = "text-secondary";
     sz.textContent = size(zip.total);
@@ -1100,6 +1240,7 @@ function appendFolderZipUI(container, t) {
     btn.className = "pill";
     btn.textContent = "Preparing zip\u2026 " + pct + "%";
     btn.disabled = true;
+    btn.dataset.key = "zip";
     btn.setAttribute("aria-label", "Preparing zip, " + pct + " percent");
     container.append(btn);
     const prog = document.createElement("div");
@@ -1117,6 +1258,7 @@ function appendFolderZipUI(container, t) {
     btn.className = "pill";
     btn.textContent = "Waiting\u2026";
     btn.disabled = true;
+    btn.dataset.key = "zip";
     btn.setAttribute("aria-label", "Waiting to prepare zip");
     container.append(btn);
     return;
@@ -1131,6 +1273,7 @@ function appendFolderZipUI(container, t) {
     btn.className = "pill";
     btn.textContent = "Try again";
     btn.disabled = posting;
+    btn.dataset.key = "zip";
     btn.setAttribute("aria-label", "Try preparing zip again");
     btn.addEventListener("click", () => prepareZip(t.hash));
     container.append(err, btn);
@@ -1142,6 +1285,7 @@ function appendFolderZipUI(container, t) {
   btn.className = "pill";
   btn.textContent = "Prepare zip";
   btn.disabled = posting;
+  btn.dataset.key = "zip";
   btn.setAttribute("aria-label", "Prepare zip");
   btn.addEventListener("click", () => prepareZip(t.hash));
   container.append(btn);
