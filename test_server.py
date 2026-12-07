@@ -46,7 +46,7 @@ SEARCH_RESULTS = [
     {"fileName": "Big Buck Bunny", "fileSize": 1000, "nbSeeders": 50, "nbLeechers": 2, "engineName": "Prowlarr",
      "fileUrl": "http://127.0.0.1:9696/1/download?apikey=SECRETKEY&link=x", "siteUrl": "http://127.0.0.1:9696"},
     {"fileName": "Junk", "fileSize": 1, "nbSeeders": 0, "nbLeechers": 0, "fileUrl": "javascript:alert(1)", "siteUrl": ""},
-    {"fileName": "Sintel", "fileSize": 2000, "nbSeeders": 9, "nbLeechers": 1, "siteUrl": "https://yts.example",
+    {"fileName": "Sintel", "fileSize": -1, "nbSeeders": 9, "nbLeechers": 1, "siteUrl": "https://yts.example",
      "fileUrl": "magnet:?xt=urn:btih:" + "d" * 40},
 ]
 search_start_code = [200]
@@ -964,6 +964,7 @@ class T(unittest.TestCase):
         res = json.loads(body)
         self.assertEqual([x["name"] for x in res["results"]], ["Big Buck Bunny", "Sintel"])  # junk URL dropped
         self.assertEqual(res["results"][1]["source"], "yts.example")
+        self.assertEqual(res["results"][1]["size"], 0)  # qBittorrent's -1 (unknown) isn't shown as a size
         self.assertNotIn(b"SECRETKEY", body)  # result URLs (with indexer keys) never reach the browser
         self.assertNotIn(b"magnet:", body)
         self.assertEqual(json.loads(req("GET", "/api/search/%s?offset=1" % sid, headers=bob)[1])["results"][0]["name"], "Sintel")
@@ -983,6 +984,13 @@ class T(unittest.TestCase):
         self.assertEqual(req("GET", "/api/search/" + sid, headers=bob)[0].status, 404)
         self.assertEqual(req("POST", "/api/search/stop", json.dumps({"id": sid2}), bob)[0].status, 200)
         self.assertEqual(req("GET", "/api/search/" + sid2, headers=bob)[0].status, 404)
+        self.assertIn("200 characters", json.loads(req("POST", "/api/search/start", json.dumps({"query": "x" * 201}), bob)[1])["error"])
+        # a search nobody polls for SEARCH_TTL is gone, and freed in qBittorrent
+        sid3 = json.loads(req("POST", "/api/search/start", '{"query": "old"}', bob)[1])["id"]
+        server.searches[sid3]["seen"] -= server.SEARCH_TTL + 1
+        del posted[:]
+        self.assertEqual(req("GET", "/api/search/" + sid3, headers=bob)[0].status, 404)
+        self.assertEqual({p for p, _, _ in posted}, {"search/stop", "search/delete"})
         # qBittorrent busy
         search_start_code[0] = 409
         try:

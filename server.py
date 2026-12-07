@@ -674,6 +674,9 @@ class Handler(BaseHTTPRequestHandler):
     def my_search(self, user, sid):
         with search_lock:
             job = searches.get(sid)
+        if job and time.monotonic() - job["seen"] > SEARCH_TTL:
+            drop_search(sid)
+            return None
         return job if job and job["user"] == user else None
 
     def manage_search(self, user, path, req):
@@ -690,8 +693,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/search/start":
             query = req.get("query").strip() if isinstance(req.get("query"), str) else ""
             category = req.get("category") if req.get("category") in SEARCH_CATEGORIES else "all"
-            if not 1 <= len(query) <= 200:
+            if not query:
                 return self.reply(400, {"error": "Type something to search for"})
+            if len(query) > 200:
+                return self.reply(400, {"error": "Searches can be up to 200 characters"})
             try:
                 return self.reply(200, {"id": start_search(user, query, category)})
             except SearchError as e:
@@ -1118,6 +1123,7 @@ def sweep_zips():
 def sweep_loop():
     while True:
         try:
+            sweep_searches()  # searches whose app was closed mid-way
             sweep_zips()
         except OSError as e:  # keep sweeping next hour
             log.warning("zip sweep failed: %s", e)
@@ -1463,8 +1469,9 @@ def poll_search(job):
                 continue
             job["urls"].append(url)
             job["results"].append({
-                "i": len(job["results"]), "name": str(r.get("fileName") or ""), "size": r.get("fileSize") or 0,
-                "seeders": r.get("nbSeeders") or 0, "leechers": r.get("nbLeechers") or 0,
+                "i": len(job["results"]), "name": str(r.get("fileName") or ""),  # qBittorrent uses -1 for unknown
+                "size": max(0, r.get("fileSize") or 0), "seeders": max(0, r.get("nbSeeders") or 0),
+                "leechers": max(0, r.get("nbLeechers") or 0),
                 "source": str(r.get("engineName") or urllib.parse.urlsplit(r.get("siteUrl") or "").hostname or "")})
         job["status"] = "Stopped" if len(job["results"]) >= SEARCH_MAX_RESULTS else data.get("status", "Stopped")
 

@@ -884,7 +884,7 @@ function resetSessionState() {
   ui.pushKey = "";
   usersCache = [];
   search.gen++;  // stops polling
-  Object.assign(search, { id: null, results: [], status: "", added: new Set(), configured: false });
+  Object.assign(search, { id: null, results: [], status: "", added: new Set(), adding: new Set(), configured: false });
   $("searchResults").replaceChildren();
   $("searchStatus").textContent = "";
   $("searchInput").value = "";
@@ -2168,7 +2168,7 @@ document.querySelectorAll("#filterBar button").forEach(btn => {
 });
 syncFilterButtons();
 // --- search: qBittorrent's search plugins, the ones the admin turned on. Result links stay on the server. ---
-const search = { id: null, results: [], status: "", category: "all", gen: 0, added: new Set(), configured: false };
+const search = { id: null, results: [], status: "", category: "all", gen: 0, added: new Set(), adding: new Set(), configured: false };
 const CATEGORY_LABELS = { all: "All", movies: "Movies", tv: "TV", music: "Music", games: "Games",
   software: "Software", books: "Books", anime: "Anime" };
 
@@ -2198,14 +2198,14 @@ function renderSearchResults() {
     name.textContent = r.name;
     const meta = document.createElement("span");
     meta.className = "row-meta";
-    meta.textContent = [size(r.size), r.seeders + (r.seeders === 1 ? " seeder" : " seeders"), r.source].filter(Boolean).join(" · ");
+    meta.textContent = [r.size ? size(r.size) : "", r.seeders + (r.seeders === 1 ? " seeder" : " seeders"), r.source].filter(Boolean).join(" · ");
     body.append(name, meta);
     const add = document.createElement("button");
     add.type = "button";
     add.className = "btn-secondary search-add";
     const done = search.added.has(r.i);
     add.textContent = done ? "Added" : "Add";
-    add.disabled = done;
+    add.disabled = done || search.adding.has(r.i);
     add.setAttribute("aria-label", (done ? "Added: " : "Add ") + r.name);
     add.dataset.index = r.i;
     li.append(body, add);
@@ -2228,6 +2228,7 @@ async function openSearch() {
   } catch (e) {
     if (gen !== sessionGen || e.message === "login") return;
     toast(e.message);
+    return;
   }
   $("searchForm").classList.toggle("hidden", !search.configured);
   $("searchNotSetUp").classList.toggle("hidden", search.configured);
@@ -2236,19 +2237,31 @@ async function openSearch() {
     : "Search isn't set up yet. Ask an admin to turn it on.";
   $("searchSetupBtn").classList.toggle("hidden", !ui.admin);
   if (search.configured) $("searchInput").focus();
+  if (search.id && search.status === "Running") void pollSearch(search.gen);  // closed mid-search: pick it up again
 }
 
 async function pollSearch(myGen) {
+  if (search.polling) return;  // one loop at a time, even if the sheet is reopened quickly
+  search.polling = true;
+  try {
+    await pollSearchLoop(myGen);
+  } finally {
+    search.polling = false;
+  }
+}
+
+async function pollSearchLoop(myGen) {
+  const gen = sessionGen;
   while (myGen === search.gen && search.status === "Running" && $("searchSheet").open) {
     await new Promise(r => setTimeout(r, 1500));
-    if (myGen !== search.gen) return;
+    if (myGen !== search.gen || gen !== sessionGen) return;
     try {
       const res = await (await api("api/search/" + search.id + "?offset=" + search.results.length)).json();
-      if (myGen !== search.gen) return;
+      if (myGen !== search.gen || gen !== sessionGen) return;
       search.results.push(...res.results);
       search.status = res.status;
     } catch (e) {
-      if (myGen !== search.gen || e.message === "login") return;
+      if (myGen !== search.gen || gen !== sessionGen || e.message === "login") return;
       search.status = "Stopped";
       toast(e.message);
     }
@@ -2262,7 +2275,7 @@ $("searchForm").addEventListener("submit", async e => {
   if (!query) return;
   const myGen = ++search.gen;
   const gen = sessionGen;
-  Object.assign(search, { id: null, results: [], status: "Running", added: new Set() });
+  Object.assign(search, { id: null, results: [], status: "Running", added: new Set(), adding: new Set() });
   renderSearchResults();
   $("searchInput").blur();  // put the iOS keyboard away so the results show
   try {
@@ -2296,6 +2309,7 @@ $("searchResults").addEventListener("click", async e => {
   if (!b || b.disabled) return;
   const i = Number(b.dataset.index);
   const gen = sessionGen;
+  search.adding.add(i);
   b.disabled = true;
   try {
     await api("api/search/add", {
@@ -2312,6 +2326,8 @@ $("searchResults").addEventListener("click", async e => {
     if (gen !== sessionGen) return;
     b.disabled = false;
     if (err.message !== "login") toast(err.message);
+  } finally {
+    search.adding.delete(i);
   }
 });
 
