@@ -930,12 +930,15 @@ async function unsubscribePush() {
   if (!reg) return;
   const sub = await reg.pushManager.getSubscription();
   if (!sub) return;
-  await api("api/push/unsubscribe", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ endpoint: sub.endpoint }),
-  });
-  await sub.unsubscribe();
+  try {
+    await api("api/push/unsubscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: sub.endpoint }),
+    });
+  } finally {
+    await sub.unsubscribe();  // even with an expired session, so this device stops getting the last user's pushes
+  }
 }
 
 function applyRoleUI() {
@@ -2055,9 +2058,9 @@ $("pushSwitch").addEventListener("click", async () => {
 $("pushTestBtn").addEventListener("click", async () => {
   const gen = sessionGen;
   try {
-    await api("api/push/test", { method: "POST" });
+    const { sent } = await (await api("api/push/test", { method: "POST" })).json();
     if (gen !== sessionGen) return;
-    toast("Sent");
+    toast(sent ? "Sent" : "No device got it. Turn notifications off and on again.");
   } catch (e) {
     if (gen !== sessionGen) return;
     if (e.message !== "login") toast(e.message);
