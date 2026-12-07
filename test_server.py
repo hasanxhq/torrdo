@@ -145,6 +145,15 @@ class T(unittest.TestCase):
         self.assertEqual(req("GET", "/")[0].status, 200)
         self.assertEqual(req("GET", "/icon.png")[0].status, 200)
 
+    def test_icon_matches_manifest(self):
+        # iOS needs an opaque square apple-touch-icon; colour type 2 = RGB, no alpha
+        png = req("GET", "/icon.png")[1]
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        w, h, _, colour = struct.unpack(">IIBB", png[16:26])
+        self.assertEqual(colour, 2)
+        manifest = json.loads(req("GET", "/manifest.webmanifest")[1])
+        self.assertEqual(manifest["icons"][0]["sizes"], "%dx%d" % (w, h))
+
     def test_needs_login(self):
         self.assertEqual(req("GET", "/api/torrents")[0].status, 401)
         self.assertEqual(req("GET", "/dl/" + FILE)[0].status, 401)
