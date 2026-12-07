@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-07)
 
 ### Added
 - Folder downloads are prepared as a zip on the server first (**Prepare zip**, with progress), then saved with a
@@ -9,6 +9,9 @@
 - Web push notifications (`Downloaded: <name>` and `Zip ready: <name>`) sent to the torrent's owner per subscribed
   device via the account menu → **Notifications**. Requires HTTPS, the optional `cryptography` package on the server
   (without it the switch is hidden), and on iPhone/iPad iOS/iPadOS 16.4+ opened from the Home Screen.
+- Logs for debugging: one line per request (user, status, bytes, time, ranges; download tokens redacted),
+  plus sign-ins, zip builds and qBittorrent errors. `LOG_LEVEL=debug` adds the 3-second polls and static files.
+  Timestamps carry the UTC offset.
 
 ### Changed
 - The home screen is redesigned: one list with **All**, **Downloading** and **Ready** filters and counts, a speed
