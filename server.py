@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """torr.do: a tiny qBittorrent front end that also serves finished downloads. Standard library only."""
+import base64
 import contextlib
 import email.parser
 import email.utils
@@ -8,6 +9,7 @@ import email.policy
 import fcntl
 import hashlib
 import hmac
+import http.client
 import http.cookiejar
 import json
 import logging
@@ -42,6 +44,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/icon.png": ("icon.png", "image/png"),
+    "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
 }
 SESSION_SECONDS = 30 * 24 * 3600
 MAX_BODY = 10 * 1024 * 1024
@@ -163,6 +166,7 @@ def delete_user(user):
     with editing_users() as data:
         if data["users"].pop(user, None) is None:
             raise ValueError("no such user: " + user)
+    push_unsubscribe(user)
 
 
 # --- first run: while there are no users, the setup page creates the admin, guarded by a code printed to the log ---
@@ -521,6 +525,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(403, {"error": "Admins only"})
             count, size = zip_storage()
             return self.reply(200, {"count": count, "bytes": size})
+        if path == "/api/push":
+            return self.reply(200, {"available": vapid_key is not None, "key": vapid_public() if vapid_key else ""})
         if path == "/api/users":
             if not admin:
                 return self.reply(403, {"error": "Admins only"})
@@ -594,6 +600,8 @@ class Handler(BaseHTTPRequestHandler):
         self._user = user
         if path.startswith("/api/users"):
             return self.manage_users(user, path, req, name, text("password"))
+        if path.startswith("/api/push/"):
+            return self.manage_push(user, path, req)
         if path == "/api/zips/clear":
             if not is_admin(user):
                 return self.reply(403, {"error": "Admins only"})
@@ -636,6 +644,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, {"error": "qBittorrent could not add that"})
             return self.reply(200, {"ok": True})
         self.reply(404, {"error": "not found"})
+
+    def manage_push(self, user, path, req):
+        if path == "/api/push/unsubscribe":
+            if isinstance(req.get("endpoint"), str):
+                push_unsubscribe(user, req["endpoint"])
+            return self.reply(200, {"ok": True})
+        if vapid_key is None:
+            return self.reply(503, {"error": "Notifications aren't set up on this server"})
+        if path == "/api/push/subscribe":
+            if not valid_subscription(req):
+                return self.reply(400, {"error": "Not a push subscription this server can use"})
+            push_subscribe(user, req)
+            return self.reply(200, {"ok": True})
+        if path == "/api/push/test":
+            return self.reply(200, {"ok": True, "sent": send_push(user, "Test notification", "Notifications work", "test")})
+        return self.reply(404, {"error": "not found"})
 
     def manage_users(self, me, path, req, name, password):
         if not is_admin(me):
@@ -885,8 +909,11 @@ def zip_loop():
         try:
             build_zip(h, folder)
             with zip_lock:
-                if zip_jobs.pop(h, {}).get("cancel"):  # removed right after it finished
+                cancelled = zip_jobs.pop(h, {}).get("cancel")
+                if cancelled:  # removed right after it finished
                     remove_zip(h)
+            if not cancelled:
+                notify_zip_ready(h)
         except ZipCancelled:
             with zip_lock:
                 zip_jobs.pop(h, None)
@@ -1025,6 +1052,233 @@ def sweep_loop():
         time.sleep(3600)
 
 
+# --- web push (RFC 8030/8291/8292): needs the optional `cryptography` package; without it push is simply off ---
+try:
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+except ImportError:
+    ec = None
+
+DATA_DIR = os.path.dirname(os.path.abspath(USERS_FILE))
+VAPID_FILE = os.path.join(DATA_DIR, "vapid.pem")
+PUSH_FILE = os.path.join(DATA_DIR, "push.json")
+PUSH_SUBJECT = os.environ.get("PUSH_SUBJECT", "mailto:torrdo@users.noreply.github.com")  # push services want a contact
+PUSH_HOSTS = ("push.apple.com", "fcm.googleapis.com", "push.services.mozilla.com", "notify.windows.com")
+PUSH_MAX_DEVICES = 10
+WATCH_SECONDS = 30
+push_lock = threading.Lock()
+vapid_key = None
+
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def unb64u(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def init_push():
+    """Load or create the VAPID key; True when push is available."""
+    global vapid_key
+    if ec is None:
+        return False
+    with push_lock:
+        if vapid_key is None:
+            try:
+                with open(VAPID_FILE, "rb") as f:
+                    vapid_key = serialization.load_pem_private_key(f.read(), None)
+            except FileNotFoundError:
+                key = ec.generate_private_key(ec.SECP256R1())
+                fd = os.open(VAPID_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                              serialization.NoEncryption()))
+                vapid_key = key
+                log.info("push: created %s", VAPID_FILE)
+    return True
+
+
+def vapid_public():
+    return b64u(vapid_key.public_key().public_bytes(serialization.Encoding.X962,
+                                                    serialization.PublicFormat.UncompressedPoint))
+
+
+def push_allowed(endpoint):
+    """Only send to the known browser push services, so a subscription can't make the server post elsewhere."""
+    if not re.fullmatch(r"[\x21-\x7e]{1,1024}", endpoint):  # printable ASCII, no spaces or control characters
+        return False
+    u = urllib.parse.urlsplit(endpoint)
+    try:
+        port = u.port
+    except ValueError:
+        return False
+    host = (u.hostname or "").lower()
+    return (u.scheme == "https" and "@" not in u.netloc and port in (None, 443)
+            and any(host == h or host.endswith("." + h) for h in PUSH_HOSTS))
+
+
+def valid_subscription(sub):
+    try:
+        keys = sub["keys"]
+        if not (isinstance(sub["endpoint"], str) and push_allowed(sub["endpoint"]) and len(unb64u(keys["auth"])) == 16
+                and len(unb64u(keys["p256dh"])) == 65):
+            return False
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), unb64u(keys["p256dh"]))  # a real P-256 point
+        return True
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None  # a redirect from a push service is an error, never followed
+
+
+push_opener = urllib.request.build_opener(_NoRedirect)
+
+
+@contextlib.contextmanager
+def editing_push():
+    with push_lock, open(PUSH_FILE + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # the CLI's deluser edits it too
+        try:
+            with open(PUSH_FILE) as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            data = {}
+        yield data
+        fd, tmp = tempfile.mkstemp(dir=DATA_DIR, prefix=".push-")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp, PUSH_FILE)
+        except BaseException:
+            os.unlink(tmp)
+            raise
+
+
+def push_subscribe(user, sub):
+    sub = {"endpoint": sub["endpoint"], "keys": {"p256dh": sub["keys"]["p256dh"], "auth": sub["keys"]["auth"]}}
+    with editing_push() as data:
+        for u in list(data):  # one device, one user: the last one to subscribe it
+            data[u] = [s for s in data[u] if s["endpoint"] != sub["endpoint"]]
+            if not data[u]:
+                del data[u]
+        data[user] = (data.get(user, []) + [sub])[-PUSH_MAX_DEVICES:]
+
+
+def push_unsubscribe(user, endpoint=None):
+    """Forget one device of the user, or all of them (endpoint None)."""
+    with editing_push() as data:
+        keep = [s for s in data.get(user, []) if endpoint is not None and s["endpoint"] != endpoint]
+        if keep:
+            data[user] = keep
+        else:
+            data.pop(user, None)
+
+
+def encrypt_push(sub, payload):
+    """aes128gcm content encoding for one subscription (RFC 8291)."""
+    ua_pub, auth = unb64u(sub["keys"]["p256dh"]), unb64u(sub["keys"]["auth"])
+    key = ec.generate_private_key(ec.SECP256R1())
+    as_pub = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    shared = key.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_pub))
+    hkdf = lambda salt, info, n, ikm: HKDF(hashes.SHA256(), n, salt, info).derive(ikm)
+    ikm = hkdf(auth, b"WebPush: info\0" + ua_pub + as_pub, 32, shared)
+    salt = os.urandom(16)
+    cek = hkdf(salt, b"Content-Encoding: aes128gcm\0", 16, ikm)
+    nonce = hkdf(salt, b"Content-Encoding: nonce\0", 12, ikm)
+    return salt + (4096).to_bytes(4, "big") + bytes([len(as_pub)]) + as_pub + AESGCM(cek).encrypt(nonce, payload + b"\2", None)
+
+
+def vapid_header(endpoint):
+    u = urllib.parse.urlsplit(endpoint)
+    claims = {"aud": "%s://%s" % (u.scheme, u.netloc), "exp": int(time.time()) + 12 * 3600, "sub": PUSH_SUBJECT}
+    signing = b64u(b'{"typ":"JWT","alg":"ES256"}') + "." + b64u(json.dumps(claims, separators=(",", ":")).encode())
+    r, s = decode_dss_signature(vapid_key.sign(signing.encode(), ec.ECDSA(hashes.SHA256())))
+    return "vapid t=%s.%s, k=%s" % (signing, b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big")), vapid_public())
+
+
+def send_push(user, title, body, tag):
+    """Send to every device of the user; drops devices the push service says are gone. Returns how many took it."""
+    if vapid_key is None or user not in load_users()["users"]:
+        return 0
+    with push_lock:
+        try:
+            with open(PUSH_FILE) as f:
+                subs = json.load(f).get(user, [])
+        except FileNotFoundError:
+            subs = []
+    payload = json.dumps({"title": title, "body": body[:300], "tag": tag}).encode()  # stays in one 4 KB record
+    sent = 0
+    for sub in subs:
+        if not push_allowed(sub["endpoint"]):
+            continue
+        try:  # one bad device must not stop the others
+            r = urllib.request.Request(sub["endpoint"], encrypt_push(sub, payload), method="POST", headers={
+                "Authorization": vapid_header(sub["endpoint"]), "Content-Encoding": "aes128gcm",
+                "Content-Type": "application/octet-stream", "TTL": "86400", "Urgency": "normal"})
+            with push_opener.open(r, timeout=15):
+                sent += 1
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code in (404, 410):
+                log.info("push: dropping expired device of user=%s", user)
+                push_unsubscribe(user, sub["endpoint"])
+            else:
+                log.warning("push user=%s status=%d", user, e.code)
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+            log.warning("push user=%s error=%s", user, getattr(e, "reason", e))
+    log.info("push user=%s tag=%s sent=%d/%d", user, tag, sent, len(subs))
+    return sent
+
+
+def owners(t):
+    users = load_users()["users"]
+    return list(dict.fromkeys(u for u in (x.strip()[len("torrdo-"):] for x in (t.get("tags") or "").split(",")
+                                          if x.strip().startswith("torrdo-")) if u in users))
+
+
+def notify(t, title, tag):
+    """Tell the torrent's owners, off the calling thread (push services can be slow)."""
+    for u in owners(t):
+        threading.Thread(target=send_push, args=(u, title, t.get("name") or "", tag), daemon=True).start()
+
+
+def notify_zip_ready(h):
+    try:
+        for t in torrents(h):
+            notify(t, "Zip ready", "zip-" + h)
+    except Exception as e:  # never let a notification break the zip worker
+        log.warning("push: zip notice for %s failed: %s", h, e)
+
+
+def watch_finished(done):
+    """One poll: notify for torrents that finished since the last one. `done` is the set of finished hashes,
+    None on the first poll (which only records them, so a restart doesn't re-announce everything)."""
+    ts = torrents()
+    now = {t["hash"] for t in ts if t.get("progress", 0) >= 1}
+    if done is not None:
+        for t in ts:
+            if t["hash"] in now - done:
+                notify(t, "Downloaded", "done-" + t["hash"])
+    return now
+
+
+def watch_loop():
+    done = None
+    while True:
+        try:
+            done = watch_finished(done)
+        except Exception as e:  # qBittorrent down or restarting: try again next round
+            log.debug("push watch: %s", e)
+        time.sleep(WATCH_SECONDS)
+
+
 def make_server(host=HOST, port=PORT):
     httpd = ThreadingHTTPServer((host, port), Handler)
     if TLS_CERT:
@@ -1071,5 +1325,9 @@ elif __name__ == "__main__":
     httpd = make_server()
     threading.Thread(target=sweep_loop, daemon=True).start()  # old zips, and leftovers of builds cut short by a restart
     setup_needed()  # prints the setup code on a fresh install
+    if init_push():
+        threading.Thread(target=watch_loop, daemon=True).start()
+    else:
+        log.info("push notifications off: install the cryptography package to turn them on")
     log.info("torr.do on %s://%s:%d", "https" if TLS_CERT else "http", HOST, PORT)
     httpd.serve_forever()
