@@ -9,6 +9,7 @@ import email.policy
 import fcntl
 import hashlib
 import hmac
+import http.client
 import http.cookiejar
 import json
 import logging
@@ -1108,23 +1109,41 @@ def vapid_public():
 
 def push_allowed(endpoint):
     """Only send to the known browser push services, so a subscription can't make the server post elsewhere."""
+    if not re.fullmatch(r"[\x21-\x7e]{1,1024}", endpoint):  # printable ASCII, no spaces or control characters
+        return False
     u = urllib.parse.urlsplit(endpoint)
+    try:
+        port = u.port
+    except ValueError:
+        return False
     host = (u.hostname or "").lower()
-    return u.scheme == "https" and any(host == h or host.endswith("." + h) for h in PUSH_HOSTS)
+    return (u.scheme == "https" and "@" not in u.netloc and port in (None, 443)
+            and any(host == h or host.endswith("." + h) for h in PUSH_HOSTS))
 
 
 def valid_subscription(sub):
     try:
         keys = sub["keys"]
-        return (isinstance(sub["endpoint"], str) and len(sub["endpoint"]) <= 1024 and push_allowed(sub["endpoint"])
-                and len(unb64u(keys["p256dh"])) == 65 and len(unb64u(keys["auth"])) == 16)
+        if not (isinstance(sub["endpoint"], str) and push_allowed(sub["endpoint"]) and len(unb64u(keys["auth"])) == 16):
+            return False
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), unb64u(keys["p256dh"]))  # a real P-256 point
+        return True
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None  # a redirect from a push service is an error, never followed
+
+
+push_opener = urllib.request.build_opener(_NoRedirect)
+
+
 @contextlib.contextmanager
 def editing_push():
-    with push_lock:
+    with push_lock, open(PUSH_FILE + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # the CLI's deluser edits it too
         try:
             with open(PUSH_FILE) as f:
                 data = json.load(f)
@@ -1196,11 +1215,11 @@ def send_push(user, title, body, tag):
     for sub in subs:
         if not push_allowed(sub["endpoint"]):
             continue
-        r = urllib.request.Request(sub["endpoint"], encrypt_push(sub, payload), method="POST", headers={
-            "Authorization": vapid_header(sub["endpoint"]), "Content-Encoding": "aes128gcm",
-            "Content-Type": "application/octet-stream", "TTL": "86400", "Urgency": "normal"})
-        try:
-            with urllib.request.urlopen(r, timeout=15):
+        try:  # one bad device must not stop the others
+            r = urllib.request.Request(sub["endpoint"], encrypt_push(sub, payload), method="POST", headers={
+                "Authorization": vapid_header(sub["endpoint"]), "Content-Encoding": "aes128gcm",
+                "Content-Type": "application/octet-stream", "TTL": "86400", "Urgency": "normal"})
+            with push_opener.open(r, timeout=15):
                 sent += 1
         except urllib.error.HTTPError as e:
             e.close()
@@ -1209,7 +1228,7 @@ def send_push(user, title, body, tag):
                 push_unsubscribe(user, sub["endpoint"])
             else:
                 log.warning("push user=%s status=%d", user, e.code)
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             log.warning("push user=%s error=%s", user, getattr(e, "reason", e))
     log.info("push user=%s tag=%s sent=%d/%d", user, tag, sent, len(subs))
     return sent
@@ -1217,8 +1236,8 @@ def send_push(user, title, body, tag):
 
 def owners(t):
     users = load_users()["users"]
-    return [u for u in (x.strip()[len("torrdo-"):] for x in (t.get("tags") or "").split(",")
-                        if x.strip().startswith("torrdo-")) if u in users]
+    return list(dict.fromkeys(u for u in (x.strip()[len("torrdo-"):] for x in (t.get("tags") or "").split(",")
+                                          if x.strip().startswith("torrdo-")) if u in users))
 
 
 def notify(t, title, tag):

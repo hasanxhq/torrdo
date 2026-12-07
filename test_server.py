@@ -804,6 +804,10 @@ class T(unittest.TestCase):
         # only real push services are accepted
         self.assertEqual(req("POST", "/api/push/subscribe", json.dumps(sub), h)[0].status, 400)
         self.assertEqual(req("POST", "/api/push/subscribe", '{"endpoint": 1}', h)[0].status, 400)
+        apple = dict(sub, endpoint="https://web.push.apple.com/x")
+        not_a_point = dict(apple, keys={"p256dh": server.b64u(b"\4" + b"\1" * 64), "auth": server.b64u(auth)})
+        self.assertEqual(req("POST", "/api/push/subscribe", json.dumps(not_a_point), h)[0].status, 400)
+        self.assertEqual(req("POST", "/api/push/subscribe", json.dumps(dict(apple, endpoint="https://web.push.apple.com/a b")), h)[0].status, 400)
         old_allowed = server.push_allowed
         server.push_allowed = lambda e: e.startswith("http://127.0.0.1:")
         try:
@@ -847,6 +851,7 @@ class T(unittest.TestCase):
         finally:
             server.push_allowed = old_allowed
             ps.shutdown()
+            ps.server_close()
 
     @unittest.skipIf(server.ec is None, "needs the cryptography package")
     def test_push_watch_zip_and_user_deletion(self):
@@ -901,7 +906,8 @@ class T(unittest.TestCase):
         ok = ["https://web.push.apple.com/abc", "https://fcm.googleapis.com/fcm/send/x",
               "https://updates.push.services.mozilla.com/wpush/v2/x", "https://db5p.notify.windows.com/w/?token=x"]
         bad = ["http://web.push.apple.com/abc", "https://evil.com/web.push.apple.com", "https://push.apple.com.evil.com/",
-               "https://127.0.0.1/", "https://xpush.apple.com/"]
+               "https://127.0.0.1/", "https://xpush.apple.com/", "https://u@web.push.apple.com/",
+               "https://web.push.apple.com:8443/", "https://web.push.apple.com/\x00", "https://web.push.apple.com:x/"]
         self.assertTrue(all(server.push_allowed(u) for u in ok))
         self.assertFalse(any(server.push_allowed(u) for u in bad))
 

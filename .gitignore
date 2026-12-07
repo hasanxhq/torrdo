@@ -9,3 +9,4 @@ zips/
 vapid.pem
 push.json
 .push-*
+push.json.lock
