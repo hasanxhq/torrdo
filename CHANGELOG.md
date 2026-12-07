@@ -8,6 +8,9 @@
 - Admins can see how much disk prepared zips use and clear them.
 
 ### Changed
+- The home screen is redesigned: one list with **All**, **Downloading** and **Ready** filters and counts, a speed
+  card with a short graph, a row per torrent with a colored initial, a sheet with files, zips, pause/resume and
+  removal, and a **+** button for adding. Admins switch between their own torrents and everyone's in the header.
 - The app is now called **torr.do**: page title, home-screen name, headings, log lines and docs. Cookies, the
   `torrdo-<user>` tags, the `X-Torrdo` header, `TORRDO_USERS`, file paths and service names stay as they are, so
   nobody is logged out and existing torrents keep their owners.
