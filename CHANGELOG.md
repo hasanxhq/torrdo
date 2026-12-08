@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 (2026-12-08)
+
+### Changed
+- README rewritten for anyone self-hosting torr.do: a features overview, generic install steps (with a
+  section for seedboxes without root), and a table of every setting.
+
 ## 0.2.1 (2026-12-07)
 
 ### Changed
