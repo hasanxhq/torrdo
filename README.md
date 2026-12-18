@@ -8,6 +8,12 @@ same machine as qBittorrent (a seedbox, home server, NAS or VPS), talks to qBitt
 sends finished files straight from qBittorrent's download folder. qBittorrent's credentials stay on the server and
 never reach the phone.
 
+<p align="center">
+  <img src="docs/screenshot-list.png" width="250" alt="Torrent list with total download speed graph and filters">
+  <img src="docs/screenshot-details.png" width="250" alt="Folder details in dark mode, with Prepare zip and per-file Save buttons">
+  <img src="docs/screenshot-search.png" width="250" alt="Search results from qBittorrent's search plugins">
+</p>
+
 ## Features
 
 - **Multiple users.** Each person has their own login and only sees the torrents they added. Admins see everything
